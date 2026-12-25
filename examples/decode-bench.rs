@@ -1,4 +1,5 @@
-//! Measures how fast we decode a camera's MJPEG frames.
+//! Measures how fast we decode a camera's MJPEG frames, and how long the GPU
+//! pipeline takes with each.
 //!
 //! Usage: cargo run --release --example decode-bench -- CAMERA [WIDTHxHEIGHT] [FRAMES]
 //!
@@ -10,6 +11,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use iris::decode::{self, Frame};
 use iris::device::{self, v4l2::PixelFormat, v4l2::Stream, v4l2::VideoDevice};
+use iris::pipeline::{Pipeline, Settings};
 
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
@@ -62,16 +64,41 @@ fn main() -> Result<()> {
         decode::mjpeg(data, &mut frame)?;
         times.push(start.elapsed());
     }
+    report("decoding on one thread", &mut times);
+
+    let mut pipeline = Pipeline::new()?;
+    let settings = Settings {
+        mirror: true,
+        zoom: 1.5,
+        ..Default::default()
+    };
+    let mut output = Frame::default();
+    let mut times = Vec::new();
+    for data in &frames {
+        decode::mjpeg(data, &mut frame)?;
+        let start = Instant::now();
+        pipeline.process(&frame, &settings, &mut output)?;
+        times.push(start.elapsed());
+    }
+    report(
+        &format!(
+            "pipeline on {}, with upload and readback",
+            pipeline.adapter_name
+        ),
+        &mut times,
+    );
+    Ok(())
+}
+
+fn report(what: &str, times: &mut [Duration]) {
     times.sort();
     let total: Duration = times.iter().sum();
     let mean = total / times.len() as u32;
-    let slowest = times[times.len() - 1];
     println!(
-        "decoding on one thread: mean {:.1} ms ({:.0} fps), median {:.1} ms, slowest {:.1} ms",
+        "{what}: mean {:.1} ms ({:.0} fps), median {:.1} ms, slowest {:.1} ms",
         mean.as_secs_f64() * 1000.0,
         1.0 / mean.as_secs_f64(),
         times[times.len() / 2].as_secs_f64() * 1000.0,
-        slowest.as_secs_f64() * 1000.0,
+        times[times.len() - 1].as_secs_f64() * 1000.0,
     );
-    Ok(())
 }

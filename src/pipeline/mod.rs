@@ -1,0 +1,427 @@
+//! The frame pipeline on the GPU, through wgpu: crop and digital zoom,
+//! mirror, a 9:16 vertical crop, and brightness, contrast and saturation.
+//!
+//! Frames go in and come out as RGBA in memory, so the pipeline sits between
+//! decoding and the outputs. Each frame is uploaded, drawn in one pass, and
+//! read back.
+
+use anyhow::{Context, Result, bail};
+use wgpu::util::DeviceExt;
+
+use crate::decode::Frame;
+
+/// What the pipeline does to each frame. The default changes nothing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Settings {
+    /// Flips the picture left to right, as a mirror would.
+    pub mirror: bool,
+    /// 1.0 shows the whole frame, 2.0 half its width and height.
+    pub zoom: f32,
+    /// The centre of the view, from (0, 0) at the source's top left to
+    /// (1, 1). Moved as needed to keep the view inside the frame.
+    pub center: [f32; 2],
+    pub aspect: Aspect,
+    /// Added to each channel, from -1.0 to 1.0.
+    pub brightness: f32,
+    /// Scales each channel around the middle; 1.0 changes nothing.
+    pub contrast: f32,
+    /// 1.0 changes nothing, 0.0 is greyscale.
+    pub saturation: f32,
+}
+
+/// The shape of the output.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Aspect {
+    /// The same size as the source.
+    Source,
+    /// 9:16, cut from the middle of the source at its full height, for
+    /// vertical video.
+    Vertical,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            mirror: false,
+            zoom: 1.0,
+            center: [0.5, 0.5],
+            aspect: Aspect::Source,
+            brightness: 0.0,
+            contrast: 1.0,
+            saturation: 1.0,
+        }
+    }
+}
+
+impl Settings {
+    /// Returns the output size for a source of this size.
+    pub fn output_size(&self, width: u32, height: u32) -> (u32, u32) {
+        match self.aspect {
+            Aspect::Source => (width, height),
+            Aspect::Vertical => {
+                // Even, since YUY2 shares chroma between pairs of pixels.
+                let vertical_width = (height * 9 / 16) & !1;
+                (vertical_width.min(width), height)
+            }
+        }
+    }
+
+    /// Returns the part of the source to show, as an origin and size in
+    /// texture coordinates (0 to 1).
+    fn view(&self, width: u32, height: u32) -> ([f32; 2], [f32; 2]) {
+        let (out_width, out_height) = self.output_size(width, height);
+        let zoom = self.zoom.max(1.0);
+        // At zoom 1 the view is as tall as the source, and as wide as the
+        // output's shape allows.
+        let source_aspect = width as f32 / height as f32;
+        let output_aspect = out_width as f32 / out_height as f32;
+        let size = [(output_aspect / source_aspect).min(1.0) / zoom, 1.0 / zoom];
+        let origin = [
+            (self.center[0] - size[0] / 2.0).clamp(0.0, 1.0 - size[0]),
+            (self.center[1] - size[1] / 2.0).clamp(0.0, 1.0 - size[1]),
+        ];
+        (origin, size)
+    }
+}
+
+/// The uniform block in shader.wgsl.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Params {
+    origin: [f32; 2],
+    size: [f32; 2],
+    mirror: f32,
+    brightness: f32,
+    contrast: f32,
+    saturation: f32,
+}
+
+impl Params {
+    fn as_bytes(&self) -> [u8; 32] {
+        let values = [
+            self.origin[0],
+            self.origin[1],
+            self.size[0],
+            self.size[1],
+            self.mirror,
+            self.brightness,
+            self.contrast,
+            self.saturation,
+        ];
+        let mut bytes = [0; 32];
+        let (chunks, _) = bytes.as_chunks_mut::<4>();
+        for (chunk, value) in chunks.iter_mut().zip(values) {
+            chunk.copy_from_slice(&value.to_le_bytes());
+        }
+        bytes
+    }
+}
+
+/// The GPU objects that depend on the frame sizes, made again when they
+/// change.
+struct Targets {
+    input_size: (u32, u32),
+    output_size: (u32, u32),
+    input: wgpu::Texture,
+    output: wgpu::Texture,
+    readback: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+    /// Bytes per row in `readback`, padded as wgpu requires.
+    padded_row: u32,
+}
+
+pub struct Pipeline {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    render_pipeline: wgpu::RenderPipeline,
+    bind_group_layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    params: wgpu::Buffer,
+    targets: Option<Targets>,
+    /// The adapter's name, such as "NVIDIA GeForce RTX 4070 SUPER".
+    pub adapter_name: String,
+}
+
+const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+const BYTES_PER_PIXEL: u32 = 4;
+
+impl Pipeline {
+    /// Sets up the pipeline on the best GPU wgpu can find. Fails if there's
+    /// none, not even a software one such as lavapipe.
+    pub fn new() -> Result<Pipeline> {
+        let instance =
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            ..Default::default()
+        }))
+        .context("found no GPU to run the frame pipeline on")?;
+        let adapter_name = adapter.get_info().name;
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("iris pipeline"),
+            ..Default::default()
+        }))
+        .with_context(|| format!("couldn't open {adapter_name}"))?;
+
+        let shader = device.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
+        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("iris pipeline"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("iris pipeline"),
+            bind_group_layouts: &[Some(&bind_group_layout)],
+            ..Default::default()
+        });
+        let render_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("iris pipeline"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vertex"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fragment"),
+                targets: &[Some(FORMAT.into())],
+                compilation_options: Default::default(),
+            }),
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("iris pipeline"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("iris pipeline parameters"),
+            contents: &[0; 32],
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        Ok(Pipeline {
+            device,
+            queue,
+            render_pipeline,
+            bind_group_layout,
+            sampler,
+            params,
+            targets: None,
+            adapter_name,
+        })
+    }
+
+    /// Runs one frame through the pipeline, into `output`.
+    pub fn process(
+        &mut self,
+        input: &Frame,
+        settings: &Settings,
+        output: &mut Frame,
+    ) -> Result<()> {
+        let input_size = (input.width, input.height);
+        if input.pixels.len() != (input.width * input.height * BYTES_PER_PIXEL) as usize {
+            bail!(
+                "an RGBA frame of {}x{} needs {} bytes, not {}",
+                input.width,
+                input.height,
+                input.width * input.height * BYTES_PER_PIXEL,
+                input.pixels.len()
+            );
+        }
+        let output_size = settings.output_size(input.width, input.height);
+        let stale = self.targets.as_ref().is_none_or(|targets| {
+            targets.input_size != input_size || targets.output_size != output_size
+        });
+        if stale {
+            self.targets = Some(self.make_targets(input_size, output_size));
+        }
+        // unwrap(): set just above if it wasn't already.
+        let targets = self.targets.as_ref().unwrap();
+
+        self.queue.write_texture(
+            targets.input.as_image_copy(),
+            &input.pixels,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(input.width * BYTES_PER_PIXEL),
+                rows_per_image: Some(input.height),
+            },
+            targets.input.size(),
+        );
+        let (origin, size) = settings.view(input.width, input.height);
+        let params = Params {
+            origin,
+            size,
+            mirror: if settings.mirror { 1.0 } else { 0.0 },
+            brightness: settings.brightness,
+            contrast: settings.contrast,
+            saturation: settings.saturation,
+        };
+        self.queue.write_buffer(&self.params, 0, &params.as_bytes());
+
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        {
+            let view = targets.output.create_view(&Default::default());
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("iris pipeline"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.render_pipeline);
+            pass.set_bind_group(0, &targets.bind_group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        encoder.copy_texture_to_buffer(
+            targets.output.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &targets.readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(targets.padded_row),
+                    rows_per_image: Some(output_size.1),
+                },
+            },
+            targets.output.size(),
+        );
+        self.queue.submit([encoder.finish()]);
+
+        // Read the result back, dropping each row's padding.
+        let slice = targets.readback.slice(..);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |result| {
+            let _ = sender.send(result);
+        });
+        self.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .context("the GPU didn't finish the frame")?;
+        receiver
+            .recv()
+            .context("the GPU dropped the frame")?
+            .context("couldn't read the frame back from the GPU")?;
+        {
+            let mapped = slice
+                .get_mapped_range()
+                .context("couldn't map the frame read back from the GPU")?;
+            let row = (output_size.0 * BYTES_PER_PIXEL) as usize;
+            output.width = output_size.0;
+            output.height = output_size.1;
+            output.pixels.clear();
+            for padded in mapped.chunks_exact(targets.padded_row as usize) {
+                output.pixels.extend_from_slice(&padded[..row]);
+            }
+        }
+        targets.readback.unmap();
+        Ok(())
+    }
+
+    fn make_targets(&self, input_size: (u32, u32), output_size: (u32, u32)) -> Targets {
+        let texture = |(width, height): (u32, u32), usage, label| {
+            self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: FORMAT,
+                usage,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            })
+        };
+        let input = texture(
+            input_size,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            "iris pipeline input",
+        );
+        let output = texture(
+            output_size,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            "iris pipeline output",
+        );
+        let row = output_size.0 * BYTES_PER_PIXEL;
+        let padded_row =
+            row.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("iris pipeline readback"),
+            size: u64::from(padded_row) * u64::from(output_size.1),
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let input_view = input.create_view(&Default::default());
+        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("iris pipeline"),
+            layout: &self.bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&input_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: self.params.as_entire_binding(),
+                },
+            ],
+        });
+        Targets {
+            input_size,
+            output_size,
+            input,
+            output,
+            readback,
+            bind_group,
+            padded_row,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

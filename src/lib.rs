@@ -6,5 +6,6 @@ pub mod controls;
 pub mod decode;
 pub mod device;
 pub mod output;
+pub mod pipeline;
 pub mod probe;
 pub mod profiles;

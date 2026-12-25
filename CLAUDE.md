@@ -150,7 +150,7 @@ later move into a background service behind D-Bus without changing either.
 | `backend/` | `generic` (whatever V4L2 offers), `insta360`, `logitech`, `elgato`. Each is a table of vendor controls (unit GUID, selector, encoding, the models it's verified on) and forbidden selectors, with quirks such as write spacing and "only while streaming". All XU writes go through `backend::write`, which refuses forbidden selectors and lengths that disagree with `GET_LEN`. `iris set` refuses controls not verified on the camera's model without `--unverified` |
 | `capture` | Stream from a camera, choose formats, keep the stream open for backends that need it |
 | `decode` | MJPEG and YUYV to frames. Pure Rust (zune-jpeg) first |
-| `pipeline/` | wgpu stages: crop, scale, colour, LUT, mirror, blur, compositing |
+| `pipeline/` | wgpu: one render pass for crop, digital zoom and pan, mirror, 9:16 and colour (brightness, contrast, saturation), on RGBA frames. LUT and blur stages later |
 | `vision/` | Pure Rust inference: segmentation, face detection, the framing controller |
 | `output/` | `v4l2loopback` (`device::v4l2::Output` for now, used by `iris virtual`), `pipewire`, and frames for the preview |
 | `profiles` | Settings per camera as TOML in `$XDG_CONFIG_HOME/iris/cameras/`, named by serial number (or USB ID when the camera reports none, as the Link 2C Pro doesn't). A profile holds only the controls the user changed. The GUI applies it after the first frame, since Insta360 cameras ignore vendor writes until streaming |
@@ -212,6 +212,11 @@ controls with a vendor-specific ID when nothing generic fits. Groups:
   maintained crate turns out to cover what we need, including
   `UVCIOC_CTRL_QUERY`.
 - **The GPU does the pixel work** through wgpu (Vulkan, falling back to GL).
+  One frame through `pipeline` (upload, one pass, readback) takes 2.2 ms at
+  1080p and 8.6 ms at 4K on the development machine's RTX 4070 SUPER,
+  measured 2026-12-24 with the `decode-bench` example. wgpu loads Vulkan,
+  EGL and libwayland at runtime (`wayland-sys` is built with `dlopen`), so it
+  links no C.
   Decoding is on the CPU with zune-jpeg (`decode`), which is fast enough:
   on the development machine (i7-14700KF) one thread decodes the Link 2C
   Pro's 4K MJPEG in 8 ms on average (19 ms at worst), and 1080p in 3-4 ms,
@@ -309,12 +314,12 @@ Linux:
   has set a new node's permissions, and each of a camera's nodes has its own
   event. So on a change we wait (`hotplug::SETTLE_TIME`) and list the
   cameras again, retrying if a node can't be opened yet.
-- On the development machine, GTK's Vulkan renderer prints
-  `panvk_physical_device.c: failed to open device ''
-  (VK_ERROR_INCOMPATIBLE_DRIVER)` at startup: Mesa's Mali (panfrost) Vulkan
-  driver is installed but finds no device, and GTK falls back to another
-  renderer. `GSK_RENDERER=gl` silences it. Not an iris bug, but check how
-  wgpu picks an adapter there.
+- On the development machine, Vulkan clients print `panvk_physical_device.c:
+  failed to open device '' (VK_ERROR_INCOMPATIBLE_DRIVER)`: NixOS's Mesa
+  installs every driver's ICD, including Mali's (panfrost), which finds no
+  device. It's harmless; GTK and wgpu go on to the NVIDIA GPU (wgpu picks the
+  RTX 4070 SUPER), and `GSK_RENDERER=gl` silences GTK's copy. The machine
+  also has llvmpipe (lavapipe), a software Vulkan driver.
 
 Cameras:
 - The Link 2C Pro sets all 32 bits of `bmControls` on each XU while claiming
@@ -408,7 +413,9 @@ Roughly in order, but pick what unblocks the most. Each stage ends usable.
       `iris virtual` pass MJPEG through; untested until v4l2loopback is
       loaded (see "Waiting for Jack"). Then a switch for it in the window.
 - [ ] wgpu pipeline: crop and digital zoom, colour adjustments, `.cube`
-      LUTs, mirror, vertical 9:16.
+      LUTs, mirror, vertical 9:16. `pipeline` does all but LUTs in one
+      render pass, tested on the GPU (skipped where there's none); not yet
+      wired into the preview or outputs.
 - [x] PipeWire camera output: `output::pipewire`, a YUY2 Video/Source node
       with the Camera role, through `iris virtual --pipewire`. Checked on
       2026-12-24 by capturing it with GStreamer's `pipewiresrc`, from both
