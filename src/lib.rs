@@ -5,5 +5,6 @@ pub mod backend;
 pub mod controls;
 pub mod decode;
 pub mod device;
+pub mod output;
 pub mod probe;
 pub mod profiles;

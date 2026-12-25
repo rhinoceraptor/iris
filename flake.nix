@@ -12,12 +12,13 @@
       ];
       forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
 
-      # Libraries the app links (GTK) or loads at runtime (wgpu's Vulkan and
-      # GL backends).
+      # Libraries the app links (GTK, PipeWire) or loads at runtime (wgpu's
+      # Vulkan and GL backends).
       buildLibs =
         pkgs: with pkgs; [
           gtk4
           libadwaita
+          pipewire
         ];
       runtimeLibs =
         pkgs: with pkgs; [
@@ -35,6 +36,8 @@
           nativeBuildInputs = with pkgs; [
             pkg-config
             wrapGAppsHook4
+            # The pipewire crate generates its bindings with bindgen.
+            rustPlatform.bindgenHook
           ];
           buildInputs = buildLibs pkgs;
           # wgpu dlopens Vulkan and GL, so they don't show up as links.
@@ -95,6 +98,8 @@
               usbutils
             ]
             ++ buildLibs pkgs;
+          # The pipewire crate's bindgen needs libclang, and the C headers.
+          inputsFrom = [ (iris pkgs) ];
           LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath (runtimeLibs pkgs);
           RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
         };

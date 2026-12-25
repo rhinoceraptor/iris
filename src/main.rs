@@ -69,15 +69,20 @@ enum Command {
         #[arg(long, default_value_t = 30)]
         skip: u32,
     },
-    /// Send a camera's video to a v4l2loopback device, for other apps to use
-    /// as a camera, until interrupted. MJPEG passes straight through
+    /// Send a camera's video to a virtual camera for other apps to use, until
+    /// interrupted: a v4l2loopback device, where MJPEG passes straight
+    /// through, or with --pipewire a PipeWire camera
     Virtual {
         /// A device node such as /dev/video0, or a USB ID such as 2e1a:4c05
         camera: String,
         /// The v4l2loopback device to write to. The first one found if left
         /// out
-        #[arg(long)]
+        #[arg(long, conflicts_with = "pipewire")]
         output: Option<PathBuf>,
+        /// Make a PipeWire camera instead, which needs no kernel module.
+        /// Frames are decoded and sent as YUY2
+        #[arg(long)]
+        pipewire: bool,
         /// The frame size to ask the camera for
         #[arg(long, default_value = "1920x1080", value_parser = parse_size)]
         size: (u32, u32),
@@ -118,8 +123,15 @@ fn main() -> ExitCode {
         } => cli::snapshot::snapshot(&camera, &file, size, skip),
         Command::Virtual {
             camera,
+            pipewire: true,
+            size,
+            ..
+        } => cli::virtual_camera::pipewire_camera(&camera, size),
+        Command::Virtual {
+            camera,
             output,
             size,
+            pipewire: false,
         } => cli::virtual_camera::virtual_camera(&camera, output.as_deref(), size),
         Command::Probe { camera, full } => cli::probe::probe(camera.as_deref(), full),
     };

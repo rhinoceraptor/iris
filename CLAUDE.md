@@ -113,6 +113,12 @@ Things that need a person in front of the camera, or a decision:
 
   Then `iris virtual 2e1a:4c05` and open the "iris" camera in a browser or
   `ffplay /dev/video10`.
+- Does the PipeWire camera show up in your browsers? Run `iris virtual
+  2e1a:4c05 --pipewire --size 1280x720`, then pick "iris: Insta360 Link 2C
+  Pro" in a video call in Firefox (which may need
+  `media.webrtc.camera.allow-pipewire` set to true in about:config) and in
+  Chrome (which may need chrome://flags/#enable-webrtc-pipewire-camera).
+  This answers the open question about which output should be the default.
 - Hotplug in the window is untested, because unplugging needs a person. With
   `iris` open on a camera: unplug it (the window should say it was
   unplugged), plug it back in (the preview should come back, with your
@@ -195,7 +201,10 @@ controls with a vendor-specific ID when nothing generic fits. Groups:
 - **Both virtual camera outputs.** v4l2loopback works with every app
   (browsers, Zoom, Discord, OBS) but needs a kernel module. A PipeWire camera
   node needs no module and is what the camera portal and Flatpak apps use.
-  Start with v4l2loopback; add PipeWire next.
+  Both exist now, through `iris virtual` and `iris virtual --pipewire`.
+  The pipewire crate generates its bindings with bindgen, so building needs
+  libclang (the flake's `rustPlatform.bindgenHook`); nothing extra is
+  linked at runtime beyond libpipewire.
 - **Control the hardware through the kernel's interfaces,** not libusb, so
   we never detach `uvcvideo` and controls work while streaming.
 - **Our own V4L2 and UVC ioctl code** through `rustix` or `libc`, small and
@@ -399,7 +408,10 @@ Roughly in order, but pick what unblocks the most. Each stage ends usable.
       loaded (see "Waiting for Jack"). Then a switch for it in the window.
 - [ ] wgpu pipeline: crop and digital zoom, colour adjustments, `.cube`
       LUTs, mirror, vertical 9:16.
-- [ ] PipeWire camera output.
+- [x] PipeWire camera output: `output::pipewire`, a YUY2 Video/Source node
+      with the Camera role, through `iris virtual --pipewire`. Checked on
+      2026-12-24 by capturing it with GStreamer's `pipewiresrc`. A switch
+      for it in the window is still to do.
 
 ### 5. Profiles and hotplug
 - [ ] Settings per camera, applied again on reconnect and resume. Saved

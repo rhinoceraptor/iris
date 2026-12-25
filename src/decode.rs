@@ -60,6 +60,33 @@ pub fn yuyv(data: &[u8], width: u32, height: u32, frame: &mut Frame) -> Result<(
     Ok(())
 }
 
+/// Converts an RGBA frame to YUY2 (BT.601, limited range), writing into
+/// `out`. Each pair of pixels shares the average of their chroma. The width
+/// must be even.
+pub fn rgba_to_yuyv(frame: &Frame, out: &mut Vec<u8>) {
+    let pixels = frame.width as usize * frame.height as usize;
+    out.resize(pixels * 2, 0);
+    let (input, _) = frame.pixels.as_chunks::<{ RGBA * 2 }>();
+    let (output, _) = out.as_chunks_mut::<4>();
+    for (pair, yuyv) in input.iter().zip(output) {
+        let (y0, u0, v0) = rgb_to_ycbcr(pair[0], pair[1], pair[2]);
+        let (y1, u1, v1) = rgb_to_ycbcr(pair[4], pair[5], pair[6]);
+        *yuyv = [y0, ((u0 + u1 + 1) / 2) as u8, y1, ((v0 + v1 + 1) / 2) as u8];
+    }
+}
+
+/// RGB to BT.601 limited range, in fixed point with 8 fractional bits.
+/// Returns Y as a byte, and Cb and Cr unclamped for averaging.
+fn rgb_to_ycbcr(r: u8, g: u8, b: u8) -> (u8, i32, i32) {
+    let r = i32::from(r);
+    let g = i32::from(g);
+    let b = i32::from(b);
+    let y = ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16;
+    let cb = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
+    let cr = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
+    (clamp(y), cb.clamp(0, 255), cr.clamp(0, 255))
+}
+
 /// BT.601 limited range to RGB, in fixed point with 8 fractional bits.
 fn ycbcr_to_rgba(y: u8, u: i32, v: i32) -> [u8; 4] {
     let c = (i32::from(y) - 16) * 298;
@@ -87,6 +114,28 @@ mod tests {
         assert_eq!(&frame.pixels[4..8], &[255, 255, 255, 255]);
         let red = &frame.pixels[8..12];
         assert!(red[0] > 250 && red[1] < 5 && red[2] < 5, "{red:?}");
+    }
+
+    #[test]
+    fn rgba_to_yuyv_and_back_is_close() {
+        let mut frame = Frame {
+            width: 4,
+            height: 1,
+            pixels: vec![
+                0, 0, 0, 255, 255, 255, 255, 255, 250, 10, 10, 255, 250, 10, 10, 255,
+            ],
+        };
+        let mut yuyv_bytes = Vec::new();
+        rgba_to_yuyv(&frame, &mut yuyv_bytes);
+        assert_eq!(yuyv_bytes.len(), 8);
+        let original = frame.pixels.clone();
+        yuyv(&yuyv_bytes, 4, 1, &mut frame).unwrap();
+        // Black and white share chroma, so only compare their brightness;
+        // the red pair should come back close to red.
+        assert!(frame.pixels[0] < 10 && frame.pixels[4] > 245);
+        for (got, want) in frame.pixels[8..].iter().zip(&original[8..]) {
+            assert!(got.abs_diff(*want) <= 6, "{:?}", &frame.pixels[8..]);
+        }
     }
 
     #[test]
