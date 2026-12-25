@@ -10,6 +10,8 @@
 //! Software controls are settings of the frame pipeline, kept in a shared
 //! `pipeline::Settings`; the writer changes them at once.
 
+pub mod presentation;
+
 use std::collections::BTreeMap;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
@@ -22,6 +24,8 @@ use crate::device::Camera;
 use crate::device::v4l2::{self, ControlKind, VideoDevice};
 use crate::pipeline::{Aspect, Settings, lut};
 
+pub use presentation::Format;
+
 /// One setting a camera offers.
 #[derive(Clone, Debug)]
 pub struct CameraControl {
@@ -32,6 +36,8 @@ pub struct CameraControl {
     pub label: String,
     pub group: Group,
     pub kind: Kind,
+    /// How to show the control's value.
+    pub format: Format,
     pub provider: Provider,
 }
 
@@ -84,60 +90,69 @@ impl SoftwareControl {
             maximum,
             step: 1,
         };
-        let (key, label, group, kind) = match self {
+        let (key, label, group, kind, format) = match self {
             SoftwareControl::Zoom => (
                 "iris_zoom",
-                "Digital zoom (%, by iris)",
-                Group::Framing,
+                "Zoom",
+                Group::Software,
                 percent(100, 400),
+                Format::Magnification,
             ),
             SoftwareControl::Pan => (
                 "iris_pan",
-                "Digital pan (%, by iris)",
-                Group::Framing,
+                "Pan",
+                Group::Software,
                 percent(0, 100),
+                Format::Percent,
             ),
             SoftwareControl::Tilt => (
                 "iris_tilt",
-                "Digital tilt (%, by iris)",
-                Group::Framing,
+                "Tilt",
+                Group::Software,
                 percent(0, 100),
+                Format::Percent,
             ),
             SoftwareControl::Mirror => (
                 "iris_mirror",
-                "Mirror (by iris)",
-                Group::Framing,
+                "Mirror",
+                Group::Software,
                 Kind::Toggle,
+                Format::Plain,
             ),
             SoftwareControl::Vertical => (
                 "iris_vertical",
-                "Vertical 9:16 (by iris)",
-                Group::Framing,
+                "Vertical 9:16",
+                Group::Software,
                 Kind::Toggle,
+                Format::Plain,
             ),
             SoftwareControl::Brightness => (
                 "iris_brightness",
-                "Brightness (by iris)",
-                Group::Image,
+                "Brightness",
+                Group::Software,
                 percent(-100, 100),
+                Format::Plain,
             ),
             SoftwareControl::Contrast => (
                 "iris_contrast",
-                "Contrast (%, by iris)",
-                Group::Image,
+                "Contrast",
+                Group::Software,
                 percent(0, 200),
+                Format::Percent,
             ),
             SoftwareControl::Saturation => (
                 "iris_saturation",
-                "Saturation (%, by iris)",
-                Group::Image,
+                "Saturation",
+                Group::Software,
                 percent(0, 200),
+                Format::Percent,
             ),
             SoftwareControl::BackgroundBlur => (
                 "iris_background_blur",
-                "Background blur (%, by iris)",
+                "Background blur",
                 Group::Effects,
                 percent(0, 100),
+                Format::Percent,
             ),
             // Not in `ALL`, since its items depend on the user's files.
             SoftwareControl::Lut => panic!("the colour filter control comes from lut_control()"),
@@ -147,6 +162,7 @@ impl SoftwareControl {
             label: label.to_string(),
             group,
             kind,
+            format,
             provider: Provider::Software(self),
         }
     }
@@ -169,11 +185,12 @@ impl SoftwareControl {
         });
         Some(CameraControl {
             key: "iris_lut".to_string(),
-            label: "Colour filter (by iris)".to_string(),
-            group: Group::Image,
+            label: "Colour filter".to_string(),
+            group: Group::Software,
             kind: Kind::Menu {
                 items: std::iter::once(none).chain(items).collect(),
             },
+            format: Format::Plain,
             provider: Provider::Software(SoftwareControl::Lut),
         })
     }
@@ -229,6 +246,11 @@ pub enum Kind {
         step: i64,
     },
     Toggle,
+    /// A whole number limited to these values, in increasing order, such as
+    /// ISO speeds in third stops. Shown as a slider that snaps to them.
+    Stops {
+        values: Vec<i64>,
+    },
     Menu {
         items: Vec<MenuItem>,
     },
@@ -252,8 +274,10 @@ pub enum Group {
     Focus,
     Framing,
     AiFraming,
-    Effects,
     Audio,
+    /// iris's own adjustments to the picture, after the camera.
+    Software,
+    Effects,
     Other,
 }
 
@@ -268,7 +292,19 @@ impl Group {
             Group::AiFraming => "AI framing",
             Group::Effects => "Effects",
             Group::Audio => "Audio",
+            Group::Software => "Adjustments by iris",
             Group::Other => "Other",
+        }
+    }
+
+    /// A line to show under the group's title, if it needs one.
+    pub fn description(self) -> Option<&'static str> {
+        match self {
+            Group::Software => Some(
+                "Applied to the picture after the camera, in the preview and the virtual camera",
+            ),
+            Group::Effects => Some("Done by iris, in the preview and the virtual camera"),
+            _ => None,
         }
     }
 
@@ -337,11 +373,13 @@ pub fn list(device: &VideoDevice, camera: &Camera) -> Result<Vec<CameraControl>>
             ControlKind::Other { .. } => continue,
         };
         let key = control.key();
+        let presented = presentation::present(&key, sentence_case(&control.name), kind);
         controls.push(CameraControl {
-            label: sentence_case(&control.name),
+            label: presented.label,
             group: Group::for_key(&key),
             key,
-            kind,
+            kind: presented.kind,
+            format: presented.format,
             provider: Provider::Standard(control),
         });
     }
@@ -356,6 +394,8 @@ pub fn list(device: &VideoDevice, camera: &Camera) -> Result<Vec<CameraControl>>
     }
     controls.extend(SoftwareControl::ALL.map(SoftwareControl::control));
     controls.extend(SoftwareControl::lut_control());
+    // A stable sort, so controls of the same rank keep the driver's order.
+    controls.sort_by_key(|control| (control.group, presentation::rank(&control.key)));
     Ok(controls)
 }
 
@@ -387,11 +427,13 @@ fn vendor_control(backend: &'static Backend, control: &'static VendorControl) ->
         },
         ValueKind::Switch { .. } | ValueKind::Flag { .. } => Kind::Toggle,
     };
+    let presented = presentation::present(control.key, control.label.to_string(), kind);
     CameraControl {
         key: control.key.to_string(),
-        label: control.label.to_string(),
+        label: presented.label,
         group: Group::for_key(control.key),
-        kind,
+        kind: presented.kind,
+        format: presented.format,
         provider: Provider::Vendor { backend, control },
     }
 }

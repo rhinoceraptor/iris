@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use relm4::adw::prelude::*;
 use relm4::{adw, gtk};
 
-use iris::controls::{CameraControl, Group, Kind};
+use iris::controls::{CameraControl, Format, Group, Kind};
 
 /// How long after the user touches a row we leave it alone when showing
 /// values read from the camera, so a slider doesn't jump back to an older
@@ -33,7 +33,12 @@ struct Row {
 }
 
 enum RowWidget {
-    Range(gtk::Adjustment),
+    /// The slider's adjustment, which holds the control's value, and the
+    /// label that shows it.
+    Range(gtk::Adjustment, gtk::Label, Format),
+    /// The slider's adjustment, which holds the index of a stop in `values`,
+    /// and the label that shows the value.
+    Stops(gtk::Adjustment, gtk::Label, Format, Vec<i64>),
     Toggle(adw::SwitchRow),
     /// The drop-down, its items, and the control value of each item. When
     /// the camera reports a value that isn't in the menu, one more item is
@@ -61,6 +66,9 @@ impl ControlsPanel {
             let widget = adw::PreferencesGroup::builder()
                 .title(group.label())
                 .build();
+            if let Some(description) = group.description() {
+                widget.set_description(Some(description));
+            }
             page.add(&widget);
             group_widgets.push((*group, widget));
         }
@@ -134,7 +142,16 @@ impl ControlsPanel {
                 continue;
             }
             match &row.widget {
-                RowWidget::Range(adjustment) => adjustment.set_value(value as f64),
+                RowWidget::Range(adjustment, label, format) => {
+                    adjustment.set_value(value as f64);
+                    label.set_text(&format.show(value));
+                }
+                RowWidget::Stops(adjustment, label, format, values) => {
+                    adjustment.set_value(nearest_stop(values, value) as f64);
+                    // The camera may report a value between stops, such as
+                    // the ISO automatic exposure chose: show it as it is.
+                    label.set_text(&format.show(value));
+                }
                 RowWidget::Toggle(switch) => switch.set_active(value != 0),
                 RowWidget::Menu(combo, items, values) => {
                     let position = match values.iter().position(|item| *item == value) {
@@ -166,8 +183,7 @@ fn build_row(control: &CameraControl, changed: impl Fn(i64) + 'static) -> (gtk::
             maximum,
             step,
         } => {
-            let minimum = *minimum;
-            let step = *step;
+            let (minimum, step, format) = (*minimum, *step, control.format);
             let adjustment = gtk::Adjustment::new(
                 minimum as f64,
                 minimum as f64,
@@ -176,23 +192,43 @@ fn build_row(control: &CameraControl, changed: impl Fn(i64) + 'static) -> (gtk::
                 (step * 10) as f64,
                 0.0,
             );
-            let scale = gtk::Scale::builder()
-                .adjustment(&adjustment)
-                .draw_value(true)
-                .value_pos(gtk::PositionType::Left)
-                .digits(0)
-                .hexpand(true)
-                .width_request(180)
-                .valign(gtk::Align::Center)
-                .build();
-            adjustment.connect_value_changed(move |adjustment| {
-                // Snap to the control's step: V4L2 rejects values off it.
-                let steps = ((adjustment.value() - minimum as f64) / step as f64).round() as i64;
-                changed(minimum + steps * step);
-            });
-            let row = adw::ActionRow::builder().title(&control.label).build();
-            row.add_suffix(&scale);
-            (row.upcast(), RowWidget::Range(adjustment))
+            let (row, label) = slider_row(&control.label, &adjustment);
+            {
+                let label = label.clone();
+                adjustment.connect_value_changed(move |adjustment| {
+                    // Snap to the control's step: V4L2 rejects values off it.
+                    let steps =
+                        ((adjustment.value() - minimum as f64) / step as f64).round() as i64;
+                    let value = minimum + steps * step;
+                    label.set_text(&format.show(value));
+                    changed(value);
+                });
+            }
+            label.set_text(&format.show(minimum));
+            (row, RowWidget::Range(adjustment, label, format))
+        }
+        Kind::Stops { values } => {
+            let format = control.format;
+            let last = values.len().saturating_sub(1);
+            let adjustment = gtk::Adjustment::new(0.0, 0.0, last as f64, 1.0, 3.0, 0.0);
+            let (row, label) = slider_row(&control.label, &adjustment);
+            {
+                let label = label.clone();
+                let values = values.clone();
+                adjustment.connect_value_changed(move |adjustment| {
+                    let index = (adjustment.value().round() as usize).min(last);
+                    let value = values[index];
+                    label.set_text(&format.show(value));
+                    changed(value);
+                });
+            }
+            if let Some(first) = values.first() {
+                label.set_text(&format.show(*first));
+            }
+            (
+                row,
+                RowWidget::Stops(adjustment, label, format, values.clone()),
+            )
         }
         Kind::Toggle => {
             let row = adw::SwitchRow::builder().title(&control.label).build();
@@ -230,4 +266,37 @@ fn build_row(control: &CameraControl, changed: impl Fn(i64) + 'static) -> (gtk::
             (row.upcast(), RowWidget::Button)
         }
     }
+}
+
+/// Builds a row with a slider on `adjustment`, and a label for its value
+/// beside it. Both have a fixed width, so the sliders of a group line up.
+fn slider_row(title: &str, adjustment: &gtk::Adjustment) -> (gtk::Widget, gtk::Label) {
+    let scale = gtk::Scale::builder()
+        .adjustment(adjustment)
+        .draw_value(false)
+        // Whole steps only, while dragging too.
+        .round_digits(0)
+        .width_request(150)
+        .valign(gtk::Align::Center)
+        .build();
+    let label = gtk::Label::builder()
+        .width_chars(8)
+        .xalign(1.0)
+        .css_classes(["dim-label", "numeric"])
+        .build();
+    let suffix = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    suffix.append(&label);
+    suffix.append(&scale);
+    let row = adw::ActionRow::builder().title(title).build();
+    row.add_suffix(&suffix);
+    (row.upcast(), label)
+}
+
+/// Returns the index of the stop closest to `value`.
+fn nearest_stop(values: &[i64], value: i64) -> usize {
+    values
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, stop)| (**stop - value).abs())
+        .map_or(0, |(index, _)| index)
 }

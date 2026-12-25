@@ -128,7 +128,7 @@ const CONTROLS: &[VendorControl] = &[
     },
     VendorControl {
         key: "shutter",
-        label: "Shutter speed (1/x s)",
+        label: "Shutter speed",
         unit: UNIT_SETTINGS,
         selector: 29,
         // The denominator of the exposure time: 25 is 1/25 s. The range is
@@ -142,7 +142,7 @@ const CONTROLS: &[VendorControl] = &[
     },
     VendorControl {
         key: "exposure_compensation",
-        label: "Exposure compensation (1/100 EV)",
+        label: "Compensation",
         unit: UNIT_SETTINGS,
         selector: 9,
         // In hundredths of an EV, -3 to +3 EV. The camera's own GET_MIN and
