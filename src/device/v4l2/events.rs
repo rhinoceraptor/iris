@@ -3,8 +3,7 @@
 //! by the camera itself for controls it updates on its own.
 
 use std::io;
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
-use std::time::Duration;
+use std::os::fd::{AsFd, BorrowedFd};
 
 use super::controls::V4L2_CTRL_FLAG_INACTIVE;
 use super::{VideoDevice, ior, iow};
@@ -61,28 +60,6 @@ impl VideoDevice {
         };
         // SAFETY: VIDIOC_SUBSCRIBE_EVENT takes a v4l2_event_subscription.
         unsafe { self.ioctl(VIDIOC_SUBSCRIBE_EVENT, &mut subscription) }
-    }
-
-    /// Waits until an event is ready, for at most `timeout`. Returns whether
-    /// one is.
-    pub fn wait_for_event(&self, timeout: Duration) -> io::Result<bool> {
-        let mut pollfd = libc::pollfd {
-            fd: self.file.as_raw_fd(),
-            events: libc::POLLPRI,
-            revents: 0,
-        };
-        let timeout_ms = timeout.as_millis().min(i32::MAX as u128) as i32;
-        loop {
-            // SAFETY: we pass one pollfd, and say so.
-            let result = unsafe { libc::poll(&mut pollfd, 1, timeout_ms) };
-            if result >= 0 {
-                return Ok(result > 0);
-            }
-            let error = io::Error::last_os_error();
-            if error.kind() != io::ErrorKind::Interrupted {
-                return Err(error);
-            }
-        }
     }
 
     /// Takes the next control event off the queue, if there is one. Events of

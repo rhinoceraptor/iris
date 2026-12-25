@@ -239,6 +239,12 @@ claim that an untested control works.
 
 ## Findings
 
+Linux:
+- Kernel uevents (netlink group 1, which needs no root) arrive before udev
+  has set a new node's permissions, and each of a camera's nodes has its own
+  event. So on a change we wait (`hotplug::SETTLE_TIME`) and list the
+  cameras again, retrying if a node can't be opened yet.
+
 Cameras:
 - The Link 2C Pro sets all 32 bits of `bmControls` on each XU while claiming
   11 controls, so the descriptor doesn't say which selectors exist.
@@ -287,6 +293,8 @@ Roughly in order, but pick what unblocks the most. Each stage ends usable.
 - [x] Probe the Link 2C Pro and the C920. Record the results in
       `docs/devices/` and the descriptors in `tests/fixtures/`.
 - [ ] Hotplug: watch for cameras arriving and leaving (netlink uevents).
+      Written, in `device::hotplug` and `iris watch`, but not yet tried with
+      a real unplug and replug.
 - [x] `iris list`, `iris controls`, `iris get`, `iris set` for standard
       controls.
 

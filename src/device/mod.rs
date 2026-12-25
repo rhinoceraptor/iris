@@ -2,6 +2,7 @@
 //! through V4L2 and the UVC driver.
 
 pub mod descriptors;
+pub mod hotplug;
 pub mod uvc;
 pub mod v4l2;
 
@@ -36,6 +37,13 @@ impl Camera {
             Some(product) => product,
             None => &self.nodes[0].name,
         }
+    }
+
+    /// Returns whether `name` refers to this camera: one of its device nodes,
+    /// such as `/dev/video0`, or its USB ID, such as `2e1a:4c05`.
+    pub fn answers_to(&self, name: &str) -> bool {
+        let by_node = self.nodes.iter().any(|node| node.path == Path::new(name));
+        by_node || self.usb.id.to_string() == name.to_ascii_lowercase()
     }
 
     /// Returns the node to capture video from, if the camera has one.
@@ -143,21 +151,13 @@ pub fn list_cameras() -> Result<Vec<Camera>> {
 /// Returns an error if no camera matches, or if a USB ID matches more than
 /// one camera.
 pub fn find_camera(name: &str) -> Result<Camera> {
-    let cameras = list_cameras()?;
-    let by_node = cameras
-        .iter()
-        .find(|camera| camera.nodes.iter().any(|node| node.path == Path::new(name)));
-    if let Some(camera) = by_node {
-        return Ok(camera.clone());
-    }
-
-    let mut by_id = cameras
+    let mut matching = list_cameras()?
         .into_iter()
-        .filter(|camera| camera.usb.id.to_string() == name.to_ascii_lowercase());
-    let Some(camera) = by_id.next() else {
+        .filter(|camera| camera.answers_to(name));
+    let Some(camera) = matching.next() else {
         bail!("no camera has the device node or USB ID {name:?}; `iris list` shows them");
     };
-    if by_id.next().is_some() {
+    if matching.next().is_some() {
         bail!("more than one camera has the USB ID {name}; name one by its device node");
     }
     Ok(camera)
