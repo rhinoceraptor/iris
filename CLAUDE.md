@@ -399,8 +399,9 @@ Roughly in order, but pick what unblocks the most. Each stage ends usable.
       `iris snapshot`.
 - [x] MJPEG and YUYV decoding; measure 4K MJPEG.
 - [x] GTK4 window: camera list, preview, control panels built from the
-      control model. The preview is 720p MJPEG decoded by GTK's image loader
-      on a thread (`ui::preview`); the panel is `ui::controls`.
+      control model. The preview streams 1080p MJPEG, decoded by `decode` on
+      a thread that also feeds the virtual camera (`ui::preview`); the panel
+      is `ui::controls`.
 
 ### 4. Virtual camera and pipeline
 - [ ] v4l2loopback output, passthrough first. `device::v4l2::Output` and
@@ -410,8 +411,8 @@ Roughly in order, but pick what unblocks the most. Each stage ends usable.
       LUTs, mirror, vertical 9:16.
 - [x] PipeWire camera output: `output::pipewire`, a YUY2 Video/Source node
       with the Camera role, through `iris virtual --pipewire`. Checked on
-      2026-12-24 by capturing it with GStreamer's `pipewiresrc`. A switch
-      for it in the window is still to do.
+      2026-12-24 by capturing it with GStreamer's `pipewiresrc`, from both
+      the command and the window's "Virtual camera" switch.
 
 ### 5. Profiles and hotplug
 - [ ] Settings per camera, applied again on reconnect and resume. Saved

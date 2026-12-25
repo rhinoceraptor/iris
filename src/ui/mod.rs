@@ -57,6 +57,9 @@ struct App {
     preview_error: Option<String>,
     /// Where profiles are saved, or `None` if we couldn't work it out.
     profile_directory: Option<std::path::PathBuf>,
+    /// Whether the PipeWire virtual camera is switched on. It follows the
+    /// selected camera.
+    virtual_camera: bool,
     /// Holds the selected camera's controls panel.
     controls_holder: gtk::Box,
     toasts: adw::ToastOverlay,
@@ -90,6 +93,9 @@ enum Message {
     ControlChanged(usize, i64),
     Written(WriteResult),
     Refresh,
+    /// The user switched the virtual camera on or off.
+    VirtualCamera(bool),
+    VirtualCameraFailed(String),
     /// A video device was plugged in or unplugged.
     DevicesChanged,
     /// Time to list the cameras again; the number counts attempts.
@@ -131,7 +137,24 @@ impl SimpleComponent for App {
                     set_title: model.selected_camera().map(Camera::name).unwrap_or("iris"),
 
                     adw::ToolbarView {
-                        add_top_bar = &adw::HeaderBar {},
+                        add_top_bar = &adw::HeaderBar {
+                            pack_end = &gtk::Box {
+                                set_spacing: 6,
+                                set_tooltip_text: Some("Offer this camera to other apps as a PipeWire camera named \"iris\""),
+                                gtk::Label {
+                                    set_label: "Virtual camera",
+                                },
+                                gtk::Switch {
+                                    set_valign: gtk::Align::Center,
+                                    #[watch]
+                                    set_active: model.virtual_camera,
+                                    connect_state_set[sender] => move |_, on| {
+                                        sender.input(Message::VirtualCamera(on));
+                                        glib::Propagation::Proceed
+                                    },
+                                },
+                            },
+                        },
 
                         #[local_ref]
                         toasts -> adw::ToastOverlay {
@@ -199,6 +222,7 @@ impl SimpleComponent for App {
             camera_list: gtk::ListBox::new(),
             error,
             profile_directory: None,
+            virtual_camera: false,
             session: None,
             frame: None,
             preview_error: None,
@@ -272,6 +296,20 @@ impl SimpleComponent for App {
                 self.save_profile();
                 self.refresh_controls();
             }
+            Message::VirtualCamera(on) => {
+                self.virtual_camera = on;
+                let preview = self
+                    .session
+                    .as_ref()
+                    .and_then(|session| session.preview.as_ref());
+                if let Some(preview) = preview {
+                    preview.set_virtual_camera(on);
+                }
+            }
+            Message::VirtualCameraFailed(error) => {
+                self.virtual_camera = false;
+                self.toast(&format!("The virtual camera couldn't start: {error}"));
+            }
             Message::DevicesChanged => {
                 // A camera's nodes each send their own events; list the
                 // cameras once they've settled.
@@ -341,13 +379,22 @@ impl App {
         };
         let preview = {
             let input = sender.input_sender().clone();
-            Preview::start(device.clone(), move |event| {
-                let message = match event {
-                    preview::Event::FrameReady => Message::FrameReady,
-                    preview::Event::Failed(error) => Message::PreviewFailed(error),
-                };
-                input.emit(message);
-            })
+            let description = format!("iris: {}", camera.name());
+            Preview::start(
+                device.clone(),
+                description,
+                self.virtual_camera,
+                move |event| {
+                    let message = match event {
+                        preview::Event::FrameReady => Message::FrameReady,
+                        preview::Event::VirtualCameraFailed(error) => {
+                            Message::VirtualCameraFailed(error)
+                        }
+                        preview::Event::Failed(error) => Message::PreviewFailed(error),
+                    };
+                    input.emit(message);
+                },
+            )
         };
         self.session = Some(Session {
             device,

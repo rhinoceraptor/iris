@@ -10,6 +10,9 @@ secs=${2:-3}
 shift 2 || shift $#
 
 dir=$(mktemp -d)
+# Keep PipeWire reachable after XDG_RUNTIME_DIR moves to the headless
+# session's own directory, so the virtual camera works there too.
+export PIPEWIRE_RUNTIME_DIR="${PIPEWIRE_RUNTIME_DIR:-${XDG_RUNTIME_DIR:-/run/user/$(id -u)}}"
 trap 'kill $app_pid $sway_pid 2>/dev/null || true; rm -rf "$dir"' EXIT
 export XDG_RUNTIME_DIR="$dir/runtime"
 mkdir -m 700 "$XDG_RUNTIME_DIR"
