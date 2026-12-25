@@ -124,7 +124,7 @@ later move into a background service behind D-Bus without changing either.
 | `pipeline/` | wgpu stages: crop, scale, colour, LUT, mirror, blur, compositing |
 | `vision/` | Pure Rust inference: segmentation, face detection, the framing controller |
 | `output/` | `v4l2loopback`, `pipewire`, and frames for the preview |
-| `profiles` | Settings per camera (by serial number) as TOML in `$XDG_CONFIG_HOME/iris`, applied again on reconnect |
+| `profiles` | Settings per camera as TOML in `$XDG_CONFIG_HOME/iris/cameras/`, named by serial number (or USB ID when the camera reports none, as the Link 2C Pro doesn't). A profile holds only the controls the user changed. The GUI applies it after the first frame, since Insta360 cameras ignore vendor writes until streaming |
 | `protocol` | Commands and events between the engine and its clients |
 | `ui/` | In the binary, not the library, so the library never links GTK: GTK4 and libadwaita, with relm4. `iris` with no command opens it |
 | `probe` | The read only probe of every extension unit selector, behind `iris probe` |
@@ -377,7 +377,9 @@ Roughly in order, but pick what unblocks the most. Each stage ends usable.
 - [ ] PipeWire camera output.
 
 ### 5. Profiles and hotplug
-- [ ] Settings per camera, applied again on reconnect and resume.
+- [ ] Settings per camera, applied again on reconnect and resume. Saved
+      and applied when the GUI opens a camera; reconnect and resume wait on
+      hotplug in the GUI.
 - [ ] Saving to the camera where it can (Insta360's startup settings, the
       Facecam's flash).
 

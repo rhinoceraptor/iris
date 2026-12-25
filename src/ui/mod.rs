@@ -14,6 +14,7 @@ use relm4::{ComponentParts, ComponentSender, RelmApp, RelmWidgetExt, SimpleCompo
 use iris::controls::{CameraControl, WriteResult, Writer};
 use iris::device::v4l2::VideoDevice;
 use iris::device::{self, Camera};
+use iris::profiles::{self, Profile};
 
 use controls::ControlsPanel;
 use preview::Preview;
@@ -42,6 +43,8 @@ struct App {
     frame: Option<gdk::Texture>,
     /// Why the selected camera can't be shown, if it can't.
     preview_error: Option<String>,
+    /// Where profiles are saved, or `None` if we couldn't work it out.
+    profile_directory: Option<std::path::PathBuf>,
     /// Holds the selected camera's controls panel.
     controls_holder: gtk::Box,
     toasts: adw::ToastOverlay,
@@ -57,6 +60,13 @@ struct Session {
     /// The preview, while it's streaming. Insta360 cameras also need this
     /// stream for their vendor controls to take effect.
     preview: Option<Preview>,
+    /// The camera's saved settings, with the user's changes since.
+    profile: Profile,
+    /// Set when the profile has changes not yet saved.
+    profile_changed: bool,
+    /// Set once the profile has been applied. We wait for the first frame,
+    /// since Insta360 cameras ignore vendor writes until they're streaming.
+    profile_applied: bool,
 }
 
 #[derive(Debug)]
@@ -169,12 +179,17 @@ impl SimpleComponent for App {
             cameras,
             selected: None,
             error,
+            profile_directory: None,
             session: None,
             frame: None,
             preview_error: None,
             controls_holder: gtk::Box::new(gtk::Orientation::Vertical, 0),
             toasts: adw::ToastOverlay::new(),
         };
+        match profiles::directory() {
+            Ok(directory) => model.profile_directory = Some(directory),
+            Err(error) => model.toast(&format!("Settings won't be saved: {error:#}")),
+        }
         if let Some(index) = selected {
             model.select(index, &sender);
         }
@@ -208,12 +223,15 @@ impl SimpleComponent for App {
         match message {
             Message::Select(index) => self.select(index, &sender),
             Message::FrameReady => {
-                let preview = self
-                    .session
-                    .as_ref()
-                    .and_then(|session| session.preview.as_ref());
-                if let Some(frame) = preview.and_then(Preview::take_frame) {
+                let Some(session) = &mut self.session else {
+                    return;
+                };
+                if let Some(frame) = session.preview.as_ref().and_then(Preview::take_frame) {
                     self.frame = Some(frame);
+                }
+                if !session.profile_applied {
+                    session.profile_applied = true;
+                    session.profile.apply(&session.controls, &session.writer);
                 }
             }
             Message::PreviewFailed(error) => {
@@ -224,10 +242,12 @@ impl SimpleComponent for App {
                 self.preview_error = Some(error);
             }
             Message::ControlChanged(index, value) => {
-                if let Some(session) = &self.session
+                if let Some(session) = &mut self.session
                     && let Some(control) = session.controls.get(index)
                 {
                     session.writer.set(control, value);
+                    session.profile.controls.insert(control.key.clone(), value);
+                    session.profile_changed = true;
                 }
             }
             Message::Written(WriteResult::Written { .. }) => {
@@ -236,10 +256,13 @@ impl SimpleComponent for App {
                 self.refresh_controls();
             }
             Message::Written(WriteResult::Failed { error, .. }) => {
-                self.toasts.add_toast(adw::Toast::new(&error));
+                self.toast(&error);
                 self.refresh_controls();
             }
-            Message::Refresh => self.refresh_controls(),
+            Message::Refresh => {
+                self.save_profile();
+                self.refresh_controls();
+            }
         }
     }
 }
@@ -248,11 +271,12 @@ impl App {
     /// Switches to another camera: stops the old preview, and starts one for
     /// the new camera.
     fn select(&mut self, index: usize, sender: &ComponentSender<Self>) {
-        let Some(camera) = self.cameras.get(index) else {
+        let Some(camera) = self.cameras.get(index).cloned() else {
             return;
         };
         self.selected = Some(index);
         // Close the old camera before opening the new one.
+        self.save_profile();
         if let Some(session) = self.session.take() {
             self.controls_holder.remove(&session.panel.page);
         }
@@ -270,14 +294,19 @@ impl App {
                 return;
             }
         };
-        let controls = match iris::controls::list(&device, camera) {
+        let controls = match iris::controls::list(&device, &camera) {
             Ok(controls) => controls,
             Err(error) => {
-                self.toasts.add_toast(adw::Toast::new(&format!(
-                    "Couldn't list the controls: {error:#}"
-                )));
+                self.toast(&format!("Couldn't list the controls: {error:#}"));
                 Vec::new()
             }
+        };
+        let profile = match &self.profile_directory {
+            Some(directory) => Profile::load(directory, &camera).unwrap_or_else(|error| {
+                self.toast(&format!("Couldn't load the saved settings: {error:#}"));
+                Profile::default()
+            }),
+            None => Profile::default(),
         };
         let panel = {
             let input = sender.input_sender().clone();
@@ -304,13 +333,38 @@ impl App {
         };
         self.session = Some(Session {
             device,
-            camera: camera.clone(),
+            camera,
             controls,
             panel,
             writer,
             preview: Some(preview),
+            profile,
+            profile_changed: false,
+            profile_applied: false,
         });
         self.refresh_controls();
+    }
+
+    /// Saves the selected camera's profile, if it has unsaved changes.
+    fn save_profile(&mut self) {
+        let Some(session) = &mut self.session else {
+            return;
+        };
+        let Some(directory) = &self.profile_directory else {
+            return;
+        };
+        if !session.profile_changed {
+            return;
+        }
+        session.profile_changed = false;
+        if let Err(error) = session.profile.save(directory, &session.camera) {
+            let message = format!("Couldn't save the settings: {error:#}");
+            self.toast(&message);
+        }
+    }
+
+    fn toast(&self, message: &str) {
+        self.toasts.add_toast(adw::Toast::new(message));
     }
 
     /// Reads every control from the camera and shows the values in the
