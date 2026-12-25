@@ -94,6 +94,10 @@ Things that need a person in front of the camera, or a decision:
   (it should do nothing), then `gestures=on` and try again. For noise
   reduction, record the camera's microphone with it on and off. If they
   work, add `LINK_2C_PRO_FIRMWARE_2_00` to their `verified_on`.
+- Hotplug in the window is untested, because unplugging needs a person. With
+  `iris` open on a camera: unplug it (the window should say it was
+  unplugged), plug it back in (the preview should come back, with your
+  saved settings), and plug in the other camera (it should join the list).
 
 ## Architecture
 
@@ -378,8 +382,9 @@ Roughly in order, but pick what unblocks the most. Each stage ends usable.
 
 ### 5. Profiles and hotplug
 - [ ] Settings per camera, applied again on reconnect and resume. Saved
-      and applied when the GUI opens a camera; reconnect and resume wait on
-      hotplug in the GUI.
+      and applied when the GUI opens a camera, and again when it comes back
+      after being unplugged (not yet tried; see "Waiting for Jack"). Resume
+      from suspend isn't handled yet.
 - [ ] Saving to the camera where it can (Insta360's startup settings, the
       Facecam's flash).
 

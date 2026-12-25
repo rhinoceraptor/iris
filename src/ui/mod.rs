@@ -12,6 +12,7 @@ use relm4::gtk::{gdk, glib};
 use relm4::{ComponentParts, ComponentSender, RelmApp, RelmWidgetExt, SimpleComponent, adw, gtk};
 
 use iris::controls::{CameraControl, WriteResult, Writer};
+use iris::device::hotplug::{self, HotplugMonitor};
 use iris::device::v4l2::VideoDevice;
 use iris::device::{self, Camera};
 use iris::profiles::{self, Profile};
@@ -22,6 +23,10 @@ use preview::Preview;
 /// How often to read the controls again, to show changes the camera makes
 /// itself, such as the ISO chosen by auto exposure.
 const REFRESH_INTERVAL: Duration = Duration::from_secs(1);
+
+/// How many times to list the cameras again after a hotplug event when
+/// listing fails, as it can while udev is still setting up a new camera.
+const RELIST_ATTEMPTS: u32 = 5;
 
 pub const APP_ID: &str = "io.github.rhinoceraptor.Iris";
 
@@ -35,6 +40,13 @@ pub fn run() {
 struct App {
     cameras: Vec<Camera>,
     selected: Option<usize>,
+    /// The camera the user chose, kept while it's unplugged so we can open it
+    /// again when it comes back.
+    chosen: Option<Camera>,
+    /// Set while a hotplug event is waiting for `hotplug::SETTLE_TIME` before
+    /// we list the cameras again.
+    relist_pending: bool,
+    camera_list: gtk::ListBox,
     /// Set when listing the cameras failed, to show in place of the list.
     error: Option<String>,
     /// The selected camera, opened.
@@ -78,6 +90,10 @@ enum Message {
     ControlChanged(usize, i64),
     Written(WriteResult),
     Refresh,
+    /// A video device was plugged in or unplugged.
+    DevicesChanged,
+    /// Time to list the cameras again; the number counts attempts.
+    Relist(u32),
 }
 
 #[relm4::component]
@@ -99,8 +115,8 @@ impl SimpleComponent for App {
                     adw::ToolbarView {
                         add_top_bar = &adw::HeaderBar {},
 
-                        #[name = "camera_list"]
-                        gtk::ListBox {
+                        #[local_ref]
+                        camera_list -> gtk::ListBox {
                             add_css_class: "navigation-sidebar",
                             connect_row_activated[sender] => move |_, row| {
                                 sender.input(Message::Select(row.index() as usize));
@@ -178,6 +194,9 @@ impl SimpleComponent for App {
         let mut model = App {
             cameras,
             selected: None,
+            chosen: None,
+            relist_pending: false,
+            camera_list: gtk::ListBox::new(),
             error,
             profile_directory: None,
             session: None,
@@ -195,26 +214,16 @@ impl SimpleComponent for App {
         }
         let controls_holder = model.controls_holder.clone();
         let toasts = model.toasts.clone();
+        let camera_list = model.camera_list.clone();
         let widgets = view_output!();
+        model.fill_camera_list();
+        model.watch_hotplug(&sender);
 
         let input = sender.input_sender().clone();
         glib::timeout_add_local(REFRESH_INTERVAL, move || {
             input.emit(Message::Refresh);
             glib::ControlFlow::Continue
         });
-
-        for camera in &model.cameras {
-            let row = adw::ActionRow::builder()
-                .title(camera.name())
-                .subtitle(camera.usb.id.to_string())
-                .activatable(true)
-                .build();
-            widgets.camera_list.append(&row);
-        }
-        if let Some(index) = model.selected {
-            let row = widgets.camera_list.row_at_index(index as i32);
-            widgets.camera_list.select_row(row.as_ref());
-        }
 
         ComponentParts { model, widgets }
     }
@@ -263,6 +272,18 @@ impl SimpleComponent for App {
                 self.save_profile();
                 self.refresh_controls();
             }
+            Message::DevicesChanged => {
+                // A camera's nodes each send their own events; list the
+                // cameras once they've settled.
+                if !self.relist_pending {
+                    self.relist_pending = true;
+                    let input = sender.input_sender().clone();
+                    glib::timeout_add_local_once(hotplug::SETTLE_TIME, move || {
+                        input.emit(Message::Relist(1));
+                    });
+                }
+            }
+            Message::Relist(attempt) => self.relist(attempt, &sender),
         }
     }
 }
@@ -275,12 +296,9 @@ impl App {
             return;
         };
         self.selected = Some(index);
+        self.chosen = Some(camera.clone());
         // Close the old camera before opening the new one.
-        self.save_profile();
-        if let Some(session) = self.session.take() {
-            self.controls_holder.remove(&session.panel.page);
-        }
-        self.frame = None;
+        self.close_session();
         self.preview_error = None;
 
         let Some(node) = camera.capture_node() else {
@@ -345,6 +363,117 @@ impl App {
         self.refresh_controls();
     }
 
+    /// Closes the open camera, if there is one, saving its profile first.
+    fn close_session(&mut self) {
+        self.save_profile();
+        if let Some(session) = self.session.take() {
+            self.controls_holder.remove(&session.panel.page);
+        }
+        self.frame = None;
+    }
+
+    /// Watches for cameras being plugged in and unplugged.
+    fn watch_hotplug(&self, sender: &ComponentSender<Self>) {
+        let monitor = match HotplugMonitor::new() {
+            Ok(monitor) => monitor,
+            Err(error) => {
+                self.toast(&format!("Cameras plugged in later won't show up: {error}"));
+                return;
+            }
+        };
+        let input = sender.input_sender().clone();
+        // The thread runs until the process exits.
+        std::thread::spawn(move || {
+            loop {
+                if let Err(error) = wait_for_readable(&monitor) {
+                    eprintln!("iris: stopped watching for cameras: {error}");
+                    return;
+                }
+                if let Ok(true) = monitor.video_devices_changed() {
+                    input.emit(Message::DevicesChanged);
+                }
+            }
+        });
+    }
+
+    /// Lists the cameras again after a hotplug event. Closes the chosen
+    /// camera if it's gone, and opens it again if it has come back.
+    fn relist(&mut self, attempt: u32, sender: &ComponentSender<Self>) {
+        self.relist_pending = false;
+        let cameras = match device::list_cameras() {
+            Ok(cameras) => cameras,
+            // udev may not have given us access to a new node yet.
+            Err(_) if attempt < RELIST_ATTEMPTS => {
+                let input = sender.input_sender().clone();
+                glib::timeout_add_local_once(hotplug::SETTLE_TIME, move || {
+                    input.emit(Message::Relist(attempt + 1));
+                });
+                return;
+            }
+            Err(error) => {
+                self.toast(&format!("Couldn't list the cameras: {error:#}"));
+                return;
+            }
+        };
+        self.cameras = cameras;
+        self.error = None;
+
+        let chosen = self.chosen.clone();
+        let found = chosen.as_ref().and_then(|chosen| {
+            self.cameras
+                .iter()
+                .position(|camera| is_same_camera(camera, chosen))
+        });
+        match (found, chosen) {
+            // The chosen camera is here. If its stream has stopped, it was
+            // unplugged and plugged back in, so open it again.
+            (Some(index), Some(_)) => {
+                self.selected = Some(index);
+                let stopped = self
+                    .session
+                    .as_ref()
+                    .is_none_or(|session| session.preview.is_none());
+                if stopped {
+                    self.select(index, sender);
+                }
+            }
+            // The chosen camera has gone. Keep `chosen` so we notice when it
+            // comes back.
+            (None, Some(_)) => {
+                self.close_session();
+                self.selected = None;
+                self.preview_error = None;
+            }
+            // Nothing was chosen yet: open the first camera, if there's one
+            // now.
+            (_, None) => {
+                if !self.cameras.is_empty() {
+                    self.select(0, sender);
+                }
+            }
+        }
+        self.fill_camera_list();
+    }
+
+    /// Fills the sidebar from `cameras`, and selects the chosen camera's row.
+    fn fill_camera_list(&self) {
+        while let Some(row) = self.camera_list.row_at_index(0) {
+            self.camera_list.remove(&row);
+        }
+        for camera in &self.cameras {
+            let row = adw::ActionRow::builder()
+                .title(camera.name())
+                .subtitle(camera.usb.id.to_string())
+                .activatable(true)
+                .build();
+            self.camera_list.append(&row);
+        }
+        if let Some(index) = self.selected {
+            let row = self.camera_list.row_at_index(index as i32);
+            self.camera_list.select_row(row.as_ref());
+        }
+    }
+
     /// Saves the selected camera's profile, if it has unsaved changes.
     fn save_profile(&mut self) {
         let Some(session) = &mut self.session else {
@@ -397,6 +526,11 @@ impl App {
         if self.error.is_some() {
             return "Couldn't list the cameras".to_string();
         }
+        if self.selected.is_none()
+            && let Some(chosen) = &self.chosen
+        {
+            return format!("{} was unplugged", chosen.name());
+        }
         if self.cameras.is_empty() {
             return "No cameras found".to_string();
         }
@@ -413,11 +547,44 @@ impl App {
         if let Some(error) = &self.preview_error {
             return Some(format!("The preview stopped: {error}"));
         }
+        if self.selected.is_none() && self.chosen.is_some() {
+            return Some("iris will open it again when it's plugged back in.".to_string());
+        }
         let camera = self.selected_camera()?;
         Some(format!(
             "{}, firmware {}. Starting the preview…",
             camera.usb.id,
             camera.usb.firmware_version()
         ))
+    }
+}
+
+/// Returns whether two listings are of the same physical camera: plugged into
+/// the same USB port, or with the same serial number.
+fn is_same_camera(a: &Camera, b: &Camera) -> bool {
+    let same_port = a.usb.sysfs_path == b.usb.sysfs_path && a.usb.id == b.usb.id;
+    let same_serial =
+        a.usb.id == b.usb.id && a.usb.serial.is_some() && a.usb.serial == b.usb.serial;
+    same_port || same_serial
+}
+
+/// Blocks until `fd` has something to read.
+fn wait_for_readable(fd: &impl std::os::fd::AsFd) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let mut pollfd = libc::pollfd {
+        fd: fd.as_fd().as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    loop {
+        // SAFETY: we pass one pollfd, and say so.
+        let ready = unsafe { libc::poll(&mut pollfd, 1, -1) };
+        if ready > 0 {
+            return Ok(());
+        }
+        let error = std::io::Error::last_os_error();
+        if error.kind() != std::io::ErrorKind::Interrupted {
+            return Err(error);
+        }
     }
 }
