@@ -60,9 +60,19 @@ what their extension units say about themselves. The device research is in
 
 ## Working style
 
-- Ask before trying a write to a camera that no backend has marked verified,
-  even with a known selector. Read only probing is fine. If a camera stops
-  responding, stop and say so; don't try to recover it with more commands.
+- Writes to a camera's extension units that haven't been verified yet
+  (decided 2026-12-24):
+  - Go ahead without asking when another project has already written that
+    selector on a model from the same family, and our camera's `GET_LEN`
+    and `GET_INFO` match theirs. Use values inside the documented or
+    reported range, put the old value back afterwards, and say what you
+    wrote.
+  - Ask first for selectors nobody has documented, and for the Insta360
+    video mode record (unit 9 selector 2) until its layout on our camera is
+    worked out, since rapid or wrong writes to it have hung cameras.
+  - Never write anything on a backend's forbidden list.
+  - Read only probing is always fine. If a camera stops responding, stop and
+    say so; don't try to recover it with more commands.
 - Ask before changing anything under "Hard constraints" or "Decisions and
   why".
 - Update this file when a decision changes or a roadmap item is finished.
