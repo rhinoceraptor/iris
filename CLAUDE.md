@@ -263,6 +263,12 @@ Linux:
   has set a new node's permissions, and each of a camera's nodes has its own
   event. So on a change we wait (`hotplug::SETTLE_TIME`) and list the
   cameras again, retrying if a node can't be opened yet.
+- On the development machine, GTK's Vulkan renderer prints
+  `panvk_physical_device.c: failed to open device ''
+  (VK_ERROR_INCOMPATIBLE_DRIVER)` at startup: Mesa's Mali (panfrost) Vulkan
+  driver is installed but finds no device, and GTK falls back to another
+  renderer. `GSK_RENDERER=gl` silences it. Not an iris bug, but check how
+  wgpu picks an adapter there.
 
 Cameras:
 - The Link 2C Pro sets all 32 bits of `bmControls` on each XU while claiming
