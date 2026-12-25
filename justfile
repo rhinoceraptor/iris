@@ -1,0 +1,27 @@
+# Build and test recipes. Run `just` to list them.
+
+default:
+    @just --list
+
+build:
+    cargo build
+
+test:
+    cargo test
+
+# Tests that need real cameras plugged in. They only write to a camera
+# through controls a backend has marked as verified.
+hw-test *filters="":
+    cargo test -- --ignored --test-threads=1 {{filters}}
+
+clippy:
+    cargo clippy --all-targets -- -D warnings
+
+fmt:
+    cargo fmt
+
+check:
+    nix flake check
+
+run *args="":
+    cargo run -- {{args}}

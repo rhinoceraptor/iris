@@ -1,0 +1,21 @@
+# The crate is iriscam, since `iris` is taken on crates.io. The library and
+# the binary are iris.
+[package]
+name = "iriscam"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+license = "MPL-2.0"
+publish = false
+
+[lib]
+name = "iris"
+path = "src/lib.rs"
+
+[[bin]]
+name = "iris"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4.6.10", features = ["derive"] }

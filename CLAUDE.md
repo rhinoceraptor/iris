@@ -1,0 +1,329 @@
+# CLAUDE.md
+
+## What this is
+
+A Linux desktop app, written in Rust, that does what the webcam vendors' own
+apps do on Windows and macOS: Insta360 Link Controller, Elgato Camera Hub,
+Logitech Capture, Logi Tune and G HUB. It controls the camera over USB
+(framing, AI tracking, exposure, colour, gestures, microphone modes, privacy)
+and runs a virtual camera with software framing, colour and effects that any
+video call or streaming app can use.
+
+**Goal:** feature parity with each vendor's app for that vendor's cameras,
+built on one generic model of what a camera can do, so a new vendor is a new
+backend rather than a new app. Anything a camera can't do itself, such as auto
+framing on a C920, we do in software where that's practical.
+
+It is not an OBS replacement: no scenes graph, recording or streaming beyond
+what the vendor apps have. An OBS plugin may come later; keep the engine
+usable without the GUI so that stays possible.
+
+The tool is called **iris** (named 2026-12-24). The binary and library are
+`iris`; the Cargo package is `iriscam`, since `iris` is taken on crates.io.
+The repository directory is still `camgirl`, the placeholder name.
+
+**Status:** planning. The repository has the scaffolding (flake, justfile,
+an empty binary) and the device research in `docs/devices/`. Nothing works
+yet. The plan is in "Roadmap" at the end.
+
+## Hard constraints
+
+- **Never brick or reconfigure a camera.** Write only extension unit (XU)
+  selectors that a backend lists as known, with the payload length checked
+  against `GET_LEN`. Never send USB mode switches, firmware or file transfer
+  commands, factory resets, or writes to serial number and licence
+  selectors; each backend keeps a list of these and a test checks that no
+  write path can reach them. Firmware updates are out of scope until we
+  decide otherwise.
+- **Probing is read only.** `iris probe` and anything that explores an
+  unknown selector send only `GET_INFO`, `GET_LEN`, `GET_CUR`, `GET_MIN`,
+  `GET_MAX`, `GET_RES` and `GET_DEF`.
+- **Respect each camera's limits.** Backends rate limit writes where the
+  firmware needs it (Insta360: at least 100 ms apart) and never loop on
+  writes.
+- **No root.** Everything runs as the desktop user, through `/dev/video*`
+  (the `video` group or logind's `uaccess`) and `hidraw` where needed. Never
+  use `UVCIOC_CTRL_MAP`, which needs root; use `UVCIOC_CTRL_QUERY`. We ship no
+  kernel modules; v4l2loopback is the user's to install.
+- **Pure Rust where we have a choice.** Approved C libraries: GTK4,
+  libadwaita and their dependencies, libpipewire, and the Vulkan and GL
+  loaders that wgpu opens at runtime. Ask before adding any other crate that
+  links C. Neural network inference is pure Rust (decided 2026-12-24).
+- **Licences.** iris is MPL-2.0. Dependencies and models must be compatible
+  (MIT, Apache-2.0, BSD and the like). Never copy GPL code into the tree.
+  Code from projects with no stated licence, and Insta360's Link SDK, is read
+  only: learn from it, don't copy it, and never link or redistribute vendor
+  binaries. MIT and Apache-2.0 code may be adapted, with credit in a comment.
+- Aim for parity with what the vendor apps do, not for their look or
+  structure. Don't add a feature only because one vendor app has it, unless
+  it's for that vendor's cameras.
+
+## Working style
+
+- Ask before trying a write to a camera that no backend has marked verified,
+  even with a known selector. Read only probing is fine. If a camera stops
+  responding, stop and say so; don't try to recover it with more commands.
+- Ask before changing anything under "Hard constraints" or "Decisions and
+  why".
+- Update this file when a decision changes or a roadmap item is finished.
+  Record decisions under the area they belong to, not as history. Record
+  what you learn about a camera in `docs/devices/`, with the model, firmware
+  version and date, and whether it was checked on hardware.
+- Commits should be small-ish, 500 lines or less of code; lock files and
+  tests don't count.
+- When a change reaches a sensible commit point, stop and commit the change,
+  with a short summary line.
+
+## Architecture
+
+```
+            ┌──────────── backends (generic UVC, Insta360, Logitech, Elgato) ──────────┐
+camera ─────┤ controls: V4L2 controls, UVC XU queries, hidraw                         │
+            └──────────────────────────────────────────────────────────────────────────┘
+   │ frames (MJPEG, YUYV, NV12)
+   v
+capture -> decode -> GPU pipeline (crop and digital PTZ, colour, LUT, mirror,
+                     segmentation mask -> blur or replace, overlays)
+                  -> virtual camera (v4l2loopback, PipeWire) and the GUI preview
+vision (face and person detection, segmentation) feeds framing and effects
+```
+
+One crate, like scry, split into modules. The engine (devices, backends,
+capture, pipeline, outputs, profiles) doesn't depend on GTK. The GUI and the
+CLI talk to it through commands and events in `protocol`, so the engine can
+later move into a background service behind D-Bus without changing either.
+
+| Module | Job |
+|---|---|
+| `device/` | Find cameras (sysfs, hotplug through a netlink uevent socket), open V4L2 nodes, parse UVC descriptors from sysfs to find units by GUID, `UVCIOC_CTRL_QUERY`, hidraw |
+| `controls` | The generic control model below |
+| `backend/` | `generic` (whatever V4L2 offers), `insta360`, `logitech`, `elgato`. Each maps its hardware into `controls`, with quirks such as write spacing and "only while streaming" |
+| `capture` | Stream from a camera, choose formats, keep the stream open for backends that need it |
+| `decode` | MJPEG and YUYV to frames. Pure Rust (zune-jpeg) first |
+| `pipeline/` | wgpu stages: crop, scale, colour, LUT, mirror, blur, compositing |
+| `vision/` | Pure Rust inference: segmentation, face detection, the framing controller |
+| `output/` | `v4l2loopback`, `pipewire`, and frames for the preview |
+| `profiles` | Settings per camera (by serial number) as TOML in `$XDG_CONFIG_HOME/iris`, applied again on reconnect |
+| `protocol` | Commands and events between the engine and its clients |
+| `ui/` | GTK4 and libadwaita, with relm4 |
+| `cli` | `list`, `controls`, `get`, `set`, `probe` |
+
+### The control model
+
+Every feature is a control with a generic ID, a kind (integer range, float,
+boolean, menu, rectangle, action) and a provider:
+
+- **Hardware:** a standard UVC control, through V4L2.
+- **Vendor:** an XU selector or a HID report, through a backend.
+- **Software:** a pipeline stage.
+
+When a camera and the pipeline can both do something (zoom, auto framing,
+background blur), offer both and default to the camera. Backends may add
+controls with a vendor-specific ID when nothing generic fits. Groups:
+
+| Group | Controls |
+|---|---|
+| Image | brightness, contrast, saturation, hue, sharpness, gamma, colour filter or LUT |
+| Exposure | auto exposure mode, exposure time, ISO or gain, compensation, lock, metering, anti-flicker, HDR, backlight compensation |
+| White balance | auto, temperature, tint or gains |
+| Focus | auto (continuous, face), manual position |
+| Framing | zoom, pan, tilt, roll (mechanical or digital), field of view, mirror and flip, vertical 9:16, presets |
+| AI framing | tracking (one person or a group), auto framing, composition style, tracking speed, bias, forbidden areas, DeskView, overhead, whiteboard, gestures and what they do |
+| Effects | background blur, background replacement, chroma key, text and image overlays, a second camera picture in picture |
+| Audio | the camera microphone's noise reduction and pickup modes |
+| Device | privacy mode, LED, status and temperatures, save settings to the camera, information (model, firmware, serial) |
+
+### Decisions and why
+
+- **GTK4 and libadwaita, with relm4** (decided 2026-12-24). A native Linux
+  desktop app. The preview starts with `gdk::MemoryTexture` and can move to
+  `GdkDmabufTexture` if copying frames costs too much.
+- **Pure Rust inference** (decided 2026-12-24): tract on the CPU first, since
+  the models we need are small (a 256×256 selfie segmentation model, a face
+  detector). burn with its wgpu backend if tract is too slow.
+- **iris owns the physical camera.** Only one process can stream a UVC
+  camera, and Insta360 cameras ignore XU writes when nothing is streaming, so
+  iris holds the stream and every other app uses the virtual camera.
+- **Both virtual camera outputs.** v4l2loopback works with every app
+  (browsers, Zoom, Discord, OBS) but needs a kernel module. A PipeWire camera
+  node needs no module and is what the camera portal and Flatpak apps use.
+  Start with v4l2loopback; add PipeWire next.
+- **Control the hardware through the kernel's interfaces,** not libusb, so
+  we never detach `uvcvideo` and controls work while streaming.
+- **Our own V4L2 and UVC ioctl code** through `rustix` or `libc`, small and
+  tested against recorded descriptors, rather than a wrapper crate, unless a
+  maintained crate turns out to cover what we need, including
+  `UVCIOC_CTRL_QUERY`.
+- **The GPU does the pixel work** through wgpu (Vulkan, falling back to GL).
+  Decoding starts on the CPU; hardware MJPEG decoding would mean VA-API,
+  which links C, so it's a question for later.
+
+### Open questions
+
+- Can zune-jpeg decode 4K MJPEG at 30 fps with room to spare? The Link 2C Pro
+  sends only MJPEG and H.264, so 4K effects depend on it. Measure early. If
+  no effect is on, MJPEG could pass straight through to the virtual camera.
+- Which segmentation and face models, after checking licences (MediaPipe's
+  selfie segmentation is Apache-2.0; RobustVideoMatting is GPL-3.0, so no).
+  Ship weights in the package or download them on first use?
+- Is the PipeWire camera path good enough in Chrome and Firefox by default
+  yet? Check before deciding which output is the default.
+- The service split: when the window closes, keep the virtual camera running
+  in a background service (D-Bus through zbus, started by a systemd user
+  unit), or keep the GTK application running with no window?
+
+## Hardware
+
+Cameras we have: an **Insta360 Link 2C Pro** (2e1a:4c05) and a **Logitech
+C920** (046d:082d). Elgato support needs a Facecam to work with.
+
+What each vendor's cameras need is in `docs/devices/`:
+`insta360.md`, `logitech.md`, `elgato.md`. How to work out an undocumented
+protocol is in `docs/reverse-engineering.md`.
+
+### Parity targets
+
+| Vendor app | On the camera, over USB | In software on the host |
+|---|---|---|
+| Insta360 Link Controller | Video modes (tracking, auto framing, DeskView, whiteboard, overhead), gestures, HDR, exposure, ISO, shutter, compensation, white balance, focus, pan, tilt and zoom (digital on the 2C), presets, privacy, microphone modes, colour filters, mirror, vertical | Background blur, the virtual camera |
+| Elgato Camera Hub | Exposure, ISO, anti-flicker, metering, noise reduction, field of view, digital zoom, save to the camera (some through HID) | To be checked |
+| Logitech Capture | Field of view, focus, white balance, LED | Two camera scenes, text overlays, filters, chroma key, vertical video, profiles, the virtual camera |
+| Logi Tune and G HUB | To be checked: RightSight, RightLight, HDR, Show Mode on newer cameras | To be checked |
+
+## Platform
+
+- Linux only. x86_64 and aarch64.
+- Video4Linux2 with `uvcvideo`. v4l2loopback for one of the two virtual
+  camera outputs, and PipeWire for the other.
+- Development is on NixOS. Provide a `flake.nix` with a dev shell and a
+  package. Don't suggest apt or dnf on the host, and don't assume `/usr/bin`
+  paths.
+- Unlike scry, iris isn't a static binary: it links GTK. The Nix package is
+  wrapped with `wrapGAppsHook4`, and wgpu's Vulkan and GL loaders are on
+  its library path.
+
+## Commands
+
+The dev shell comes from `flake.nix` (nixpkgs Rust, no overlay). `.envrc`
+loads it through direnv: run `direnv allow` once, or use `nix develop`.
+
+```sh
+cargo build
+cargo test                  # must pass with no camera plugged in
+cargo clippy --all-targets -- -D warnings
+cargo fmt
+nix build                   # the package in result/bin/iris
+nix flake check             # build and tests, clippy and fmt, as CI will run them
+just hw-test                # #[ignore]d tests against the cameras plugged in
+```
+
+The dev shell has `v4l2-ctl` and `lsusb` for looking at cameras.
+
+## Testing
+
+- **Unit tests:** the control model, descriptor parsing, each backend's
+  encoding and decoding of payloads, profiles, the protocol. They run without
+  a camera, against descriptors and V4L2 answers recorded from real cameras
+  in `tests/fixtures/`, through a fake device.
+- **Hardware tests:** `#[ignore]` tests that use real cameras, run with
+  `just hw-test`. They skip a camera that isn't plugged in, put every control
+  back as they found it, and only write through verified controls.
+- **Pipeline tests:** compare stage output with reference images, within a
+  tolerance, where a GPU or a software Vulkan driver (lavapipe) is available.
+
+A backend control isn't finished until it has been checked on a real camera.
+Record the model and firmware it was checked on next to the control. If you
+can't run a hardware test, say so and give the exact command to run. Never
+claim that an untested control works.
+
+## Findings
+
+Cameras:
+- The Link 2C Pro sets all 32 bits of `bmControls` on each XU while claiming
+  11 controls, so the descriptor doesn't say which selectors exist.
+- The Link 2C Pro exposes no exposure control through standard UVC; it's all
+  in the XUs. Its `power_line_frequency` default (3) is past its menu's
+  maximum (2).
+- Insta360 cameras ignore XU writes unless streaming, drop writes less than
+  about 50 ms apart, and have hung on rapid repeated mode writes.
+- The C920's six XUs don't show up as V4L2 controls on kernel 6.18. A 2026
+  patch series moves uvcdynctrl's Logitech mappings into `uvcvideo`, so this
+  depends on the kernel version.
+
+## Reference projects
+
+- link2ctl (MIT, Python and GTK4), Insta360 Link 2: https://github.com/janszafranski/link2ctl
+- open-360-link (MIT or Apache-2.0, Rust), Insta360 Link family: https://github.com/lucasoskorep/open-360-link
+- linkctl (MIT), Insta360 CLI with Link 2C framing notes: https://github.com/spoterianski/linkctl
+- schlarpc's Insta360 Link firmware teardown (no licence; read only): https://github.com/schlarpc/insta360-link-firmware-re
+- Insta360 Link SDK (vendor binaries, no licence; read only): https://github.com/Insta360Develop/Link-SDK
+- facecam-ubuntu, Elgato Facecam on Linux: https://copyleftdev.github.io/facecam-ubuntu/
+- Kernel UVC driver docs, for `UVCIOC_CTRL_QUERY`: https://docs.kernel.org/userspace-api/media/drivers/uvcvideo.html
+- backscrub and webcam-filters, earlier Linux background effects for ideas.
+
+## Roadmap
+
+Roughly in order, but pick what unblocks the most. Each stage ends usable.
+
+### 1. Devices and the CLI
+- [ ] Find cameras through sysfs; tell capture nodes from metadata nodes;
+      read VID, PID, serial and firmware.
+- [ ] Parse UVC descriptors from sysfs, and find units by GUID.
+- [ ] V4L2 controls: list, get, set, control change events.
+- [ ] `UVCIOC_CTRL_QUERY`, with the read only probe as `iris probe DEVICE`:
+      every XU selector's `GET_INFO`, `GET_LEN` and current value.
+- [ ] Probe the Link 2C Pro and the C920. Record the results in
+      `docs/devices/` and the descriptors in `tests/fixtures/`.
+- [ ] `iris list`, `iris controls`, `iris get`, `iris set` for standard
+      controls.
+
+### 2. The Insta360 backend
+- [ ] Match the probe results on the 2C Pro to the selector tables in
+      `docs/devices/insta360.md`, and decide which numbering it uses.
+- [ ] Exposure (auto or manual, ISO, shutter, compensation), HDR, white
+      balance, colour filters, mirror.
+- [ ] Video modes, tracking speed and style, digital pan, tilt and zoom on the
+      2C, presets.
+- [ ] Gestures, privacy mode, microphone modes, device status.
+- [ ] Each control verified on the 2C Pro before it's offered.
+
+### 3. Capture, preview and the GUI
+- [ ] Stream with format selection, holding the stream for backends that
+      need it.
+- [ ] MJPEG and YUYV decoding; measure 4K MJPEG.
+- [ ] GTK4 window: camera list, preview, control panels built from the
+      control model.
+
+### 4. Virtual camera and pipeline
+- [ ] v4l2loopback output, passthrough first.
+- [ ] wgpu pipeline: crop and digital zoom, colour adjustments, `.cube`
+      LUTs, mirror, vertical 9:16.
+- [ ] PipeWire camera output.
+
+### 5. Profiles and hotplug
+- [ ] Settings per camera, applied again on reconnect and resume.
+- [ ] Saving to the camera where it can (Insta360's startup settings, the
+      Facecam's flash).
+
+### 6. Logitech
+- [ ] Match the C920's XUs to known Logitech controls (LED, focus, and so on).
+- [ ] Logitech Capture's software features: two camera layouts, text
+      overlays, chroma key, filters.
+
+### 7. Vision
+- [ ] Person segmentation: background blur and replacement.
+- [ ] Face detection and a software framing controller (smooth digital pan
+      and zoom) for cameras without AI framing.
+
+### 8. Elgato
+- [ ] Get a Facecam, probe it, capture Camera Hub's traffic, write the
+      backend including its HID protocol.
+
+### Later
+- [ ] A background service on D-Bus, so the virtual camera outlives the
+      window. A tray icon where the desktop has one.
+- [ ] A NixOS module that sets up v4l2loopback and the service.
+- [ ] More vendors: OBSBOT, newer Logitech (Brio 500 series, MX Brio), Razer
+      Kiyo, Anker.
+- [ ] An OBS plugin, built on the engine.
+- [ ] Software audio processing for the camera's microphone.
