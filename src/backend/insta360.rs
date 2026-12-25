@@ -3,7 +3,10 @@
 
 use std::time::Duration;
 
-use super::{ActiveWhen, Backend, Forbidden, MenuItem, ValueKind, VendorControl, Verified};
+use super::{
+    ActiveWhen, Backend, CropAxis, CropState, Forbidden, IgnoredStandard, MenuItem, ValueKind,
+    VendorControl, Verified,
+};
 use crate::device::descriptors::Guid;
 
 /// Unit 9 on every Link model we know of: most of the camera's settings.
@@ -33,6 +36,20 @@ pub const BACKEND: Backend = Backend {
     // and drops writes less than about 50 ms apart.
     writes_need_stream: true,
     write_spacing: Duration::from_millis(150),
+    // The 2C Pro offers standard pan and tilt but they don't move the
+    // picture, at any zoom (checked on firmware 2.00); `digital_pan` and
+    // `digital_tilt` do. The 2C most likely behaves the same, but nobody
+    // has checked.
+    ignored_standard: &[
+        IgnoredStandard {
+            key: "pan_absolute",
+            product_ids: &[0x4c05],
+        },
+        IgnoredStandard {
+            key: "tilt_absolute",
+            product_ids: &[0x4c05],
+        },
+    ],
 };
 
 /// Checked by writing each control while streaming and comparing frames.
@@ -45,9 +62,33 @@ const LINK_2C_PRO_FIRMWARE_2_00: &[Verified] = &[Verified {
 
 /// ISO and shutter only take effect in manual exposure (checked on the Link
 /// 2C Pro, firmware 2.00).
-const MANUAL_EXPOSURE: ActiveWhen = ActiveWhen {
+const MANUAL_EXPOSURE: ActiveWhen = ActiveWhen::Equals {
     key: "exposure_mode",
     value: 1,
+};
+
+/// At 1× the camera keeps the crop centred, whatever is written (checked on
+/// the Link 2C Pro, firmware 2.00).
+const ZOOMED_IN: ActiveWhen = ActiveWhen::Above {
+    key: "zoom_absolute",
+    value: 100,
+};
+
+/// The digital crop on the models without a gimbal (2C and 2C Pro), which
+/// ignore the standard pan and tilt controls (checked on the 2C Pro,
+/// firmware 2.00). linkctl worked out the record written to unit 10
+/// selector 19 from the SDK's `SetHostPTZ`; the live crop is in the video
+/// mode record, at the offsets linkctl reads.
+const HOST_PTZ: CropState = CropState {
+    unit: UNIT_SETTINGS,
+    selector: 2,
+    len: 61,
+    zoom: 50,
+    x: 38,
+    y: 40,
+    // The SDK example's steps, as linkctl sends them.
+    move_step: 20,
+    zoom_step: 20,
 };
 
 const CONTROLS: &[VendorControl] = &[
@@ -179,6 +220,30 @@ const CONTROLS: &[VendorControl] = &[
             mask: 1 << 4,
         },
         active_when: None,
+        verified_on: LINK_2C_PRO_FIRMWARE_2_00,
+    },
+    VendorControl {
+        key: "digital_pan",
+        label: "Pan",
+        unit: UNIT_EXTRA,
+        selector: 19,
+        value: ValueKind::Crop {
+            axis: CropAxis::Horizontal,
+            state: &HOST_PTZ,
+        },
+        active_when: Some(ZOOMED_IN),
+        verified_on: LINK_2C_PRO_FIRMWARE_2_00,
+    },
+    VendorControl {
+        key: "digital_tilt",
+        label: "Tilt",
+        unit: UNIT_EXTRA,
+        selector: 19,
+        value: ValueKind::Crop {
+            axis: CropAxis::Vertical,
+            state: &HOST_PTZ,
+        },
+        active_when: Some(ZOOMED_IN),
         verified_on: LINK_2C_PRO_FIRMWARE_2_00,
     },
 ];

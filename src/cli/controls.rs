@@ -186,6 +186,7 @@ fn describe_vendor(control: &VendorControl) -> String {
             format!("vendor integer {minimum} to {maximum}")
         }
         ValueKind::Switch { .. } | ValueKind::Flag { .. } => "vendor on or off".to_string(),
+        ValueKind::Crop { .. } => "vendor integer 0 to 100 (%, 50 is the centre)".to_string(),
     }
 }
 
@@ -197,7 +198,7 @@ fn show_vendor_value(control: &VendorControl, value: i64) -> String {
                 None => format!("{value} (not in the menu)"),
             }
         }
-        ValueKind::U16 { .. } | ValueKind::I16 { .. } => value.to_string(),
+        ValueKind::U16 { .. } | ValueKind::I16 { .. } | ValueKind::Crop { .. } => value.to_string(),
         ValueKind::Switch { .. } | ValueKind::Flag { .. } => {
             if value != 0 {
                 "on".to_string()
@@ -233,7 +234,7 @@ fn parse_vendor_value(control: &VendorControl, text: Option<&str>) -> Result<i64
                 }
             }
         }
-        ValueKind::U16 { .. } | ValueKind::I16 { .. } => text
+        ValueKind::U16 { .. } | ValueKind::I16 { .. } | ValueKind::Crop { .. } => text
             .parse::<i64>()
             .with_context(|| format!("{key} takes a whole number, not {text:?}")),
         ValueKind::Switch { .. } | ValueKind::Flag { .. } => {

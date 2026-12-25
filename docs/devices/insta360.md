@@ -146,6 +146,27 @@ Each write read back as written, and the switches were left as found.
 Bits 5, 10 and 13 change the stream's resolution, and bit 11 puts the
 camera to sleep, so iris doesn't offer them.
 
+### Pan, tilt and the digital crop, checked by writing
+
+On 2026-12-25, firmware 2.00:
+
+- The standard `pan_absolute` and `tilt_absolute` controls store and read
+  back any value but don't move the picture, at zoom 100 or 200, so iris
+  hides them on this model. `zoom_absolute` works.
+- Unit 10 selector 19 is the 2C's digital crop ("host PTZ"), as linkctl
+  found from the SDK's `SetHostPTZ`: eight bytes, little-endian u16 zoom
+  (100 is 1×), u16 x and y of the crop centre (0 to 65535), then a move step
+  and a zoom step (we send 20 and 20, as linkctl and the SDK example do).
+  `GET_CUR` on it returns nonsense (`00 00 02 03 15 16 05 00`, then zeros),
+  so the live crop is read from the video mode record instead: x and y at
+  bytes 38-41 and zoom at 50-51, which followed every write.
+- Written while streaming at zoom 200: x at 80% moved the picture to the
+  right side of the frame and 20% to the left, and y at 20% and 80% to the
+  top and bottom. The camera clamps the centre so the crop stays inside the
+  frame: 80% read back as 74% (0xbd6f) and 20% as 26% at zoom 200. At zoom
+  100 it stays centred.
+- Left centred afterwards (x and y read back 0x8000 rather than 0x7fff).
+
 ### Gestures and noise reduction, written but not yet confirmed
 
 On 2026-12-24, firmware 2.00: unit 9 selectors 5 (gesture group mask) and 7
@@ -249,7 +270,8 @@ bits from probing should tell them apart.
   light, 0x09 "host PTZ" digital crop as u16 x, y, w, h in a 0-5140 space,
   0x0c default single or group tracking, 0x0e zoom 100-400.
 - linkctl: 0x13 is the Link 2C digital crop instead, as u16 zoom, u16 x and y
-  centre (normalised to 65535), u8 move step and u8 zoom step.
+  centre (normalised to 65535), u8 move step and u8 zoom step. Confirmed on
+  our 2C Pro; see above.
 - link2ctl: selector 17 on this unit reboots the camera. **Never write.**
 
 ### Unit 11 (`a8bd5df2`)

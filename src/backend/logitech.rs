@@ -33,6 +33,7 @@ pub const BACKEND: Backend = Backend {
     writes_need_stream: false,
     // Nothing says Logitech cameras need spacing; this is only caution.
     write_spacing: Duration::from_millis(50),
+    ignored_standard: &[],
 };
 
 const CONTROLS: &[VendorControl] = &[VendorControl {

@@ -288,6 +288,7 @@ impl Group {
             _ if key.starts_with("pan") || key.starts_with("tilt") || key.starts_with("zoom") => {
                 Group::Framing
             }
+            "digital_pan" | "digital_tilt" => Group::Framing,
             "hdr" => Group::Exposure,
             "mirror" | "flip" | "horizontal_flip" | "vertical_flip" => Group::Framing,
             "gestures" => Group::AiFraming,
@@ -299,12 +300,17 @@ impl Group {
 
 /// Lists the controls a camera offers: standard ones first, then the vendor
 /// ones from its backend, then iris's software controls. Vendor controls not
-/// yet verified on this camera's model are left out, as are read only and
-/// write only controls and V4L2 types we don't handle.
+/// yet verified on this camera's model are left out, as are standard
+/// controls the backend says the model ignores, read only and write only
+/// controls, and V4L2 types we don't handle.
 pub fn list(device: &VideoDevice, camera: &Camera) -> Result<Vec<CameraControl>> {
+    let backend = backend::for_camera(camera);
     let mut controls = Vec::new();
     for control in device.controls()? {
         if control.is_read_only() || control.is_write_only() {
+            continue;
+        }
+        if backend.is_some_and(|backend| backend.ignores_standard(camera, &control.key())) {
             continue;
         }
         let kind = match &control.kind {
@@ -340,7 +346,7 @@ pub fn list(device: &VideoDevice, camera: &Camera) -> Result<Vec<CameraControl>>
         });
     }
 
-    if let Some(backend) = backend::for_camera(camera) {
+    if let Some(backend) = backend {
         for control in backend.controls {
             if !control.is_verified_on(camera) {
                 continue;
@@ -372,6 +378,11 @@ fn vendor_control(backend: &'static Backend, control: &'static VendorControl) ->
         ValueKind::I16 { minimum, maximum } => Kind::Range {
             minimum: i64::from(*minimum),
             maximum: i64::from(*maximum),
+            step: 1,
+        },
+        ValueKind::Crop { .. } => Kind::Range {
+            minimum: 0,
+            maximum: 100,
             step: 1,
         },
         ValueKind::Switch { .. } | ValueKind::Flag { .. } => Kind::Toggle,
@@ -411,7 +422,7 @@ impl CameraControl {
             // changes.
             Provider::Standard(standard) => standard.is_inactive(),
             Provider::Vendor { control, .. } => match &control.active_when {
-                Some(condition) => value_of(condition.key) != Some(condition.value),
+                Some(condition) => !condition.holds(value_of),
                 None => false,
             },
             Provider::Software(_) => false,

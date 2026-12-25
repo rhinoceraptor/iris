@@ -34,6 +34,26 @@ pub struct Backend {
     /// The shortest time to leave between writes. The camera may drop writes
     /// that come closer together.
     pub write_spacing: Duration,
+    /// Standard V4L2 controls some models offer but ignore, which the GUI
+    /// leaves out.
+    pub ignored_standard: &'static [IgnoredStandard],
+}
+
+/// A standard control that does nothing on some of a backend's models.
+#[derive(Debug)]
+pub struct IgnoredStandard {
+    /// The control's key, as `v4l2::Control::key` gives it.
+    pub key: &'static str,
+    pub product_ids: &'static [u16],
+}
+
+impl Backend {
+    /// Returns whether the camera ignores the standard control `key`.
+    pub fn ignores_standard(&self, camera: &Camera, key: &str) -> bool {
+        self.ignored_standard.iter().any(|ignored| {
+            ignored.key == key && ignored.product_ids.contains(&camera.usb.id.product)
+        })
+    }
 }
 
 /// A control in a vendor extension unit.
@@ -47,8 +67,8 @@ pub struct VendorControl {
     pub unit: Guid,
     pub selector: u8,
     pub value: ValueKind,
-    /// Another control of the same backend that must have a certain value for
-    /// this one to have any effect, such as manual exposure for ISO.
+    /// A condition on another control for this one to have any effect, such
+    /// as manual exposure for ISO.
     pub active_when: Option<ActiveWhen>,
     /// The product IDs and firmware versions this control has been checked
     /// on, by writing it and seeing the camera do what we expected.
@@ -86,14 +106,113 @@ pub enum ValueKind {
     /// record: on when they're set. Writing reads the record first and
     /// changes only those bits.
     Flag { len: u16, offset: usize, mask: u8 },
+    /// One axis of a digital crop, as a percentage: 0 is the left or top
+    /// edge, 50 the centre. The camera reads back nonsense from the
+    /// selector it's written to, so the position is read from `state`, and
+    /// a write sends the whole crop record built from it.
+    Crop {
+        axis: CropAxis,
+        state: &'static CropState,
+    },
 }
 
-/// A condition on another vendor control: its key, and the value it must
-/// have.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CropAxis {
+    Horizontal,
+    Vertical,
+}
+
+/// Where a camera reports its digital crop, and how to write it.
+///
+/// The record written is 8 bytes: zoom (100 is 1×), the crop centre's x and
+/// y (0 to 65535), all little-endian u16, then a move step and a zoom step,
+/// which say how fast the camera glides to the new crop.
 #[derive(Debug)]
-pub struct ActiveWhen {
-    pub key: &'static str,
-    pub value: i64,
+pub struct CropState {
+    /// The record that holds the live crop, read only.
+    pub unit: Guid,
+    pub selector: u8,
+    pub len: u16,
+    /// Byte offsets of the little-endian u16 zoom, x and y in it.
+    pub zoom: usize,
+    pub x: usize,
+    pub y: usize,
+    /// The step bytes to send.
+    pub move_step: u8,
+    pub zoom_step: u8,
+}
+
+impl CropState {
+    /// Builds the 8-byte crop record from the state record, with one axis
+    /// moved to `percent`.
+    fn record(&self, state: &[u8], axis: CropAxis, percent: i64) -> Result<Vec<u8>> {
+        if state.len() != usize::from(self.len) {
+            bail!(
+                "the crop state read back {} bytes, but it's {} bytes long",
+                state.len(),
+                self.len
+            );
+        }
+        let field = |offset: usize| u16::from_le_bytes([state[offset], state[offset + 1]]);
+        let zoom = field(self.zoom);
+        let (mut x, mut y) = (field(self.x), field(self.y));
+        let position = percent_to_u16(percent)?;
+        match axis {
+            CropAxis::Horizontal => x = position,
+            CropAxis::Vertical => y = position,
+        }
+        let mut bytes = Vec::with_capacity(8);
+        bytes.extend(zoom.to_le_bytes());
+        bytes.extend(x.to_le_bytes());
+        bytes.extend(y.to_le_bytes());
+        bytes.extend([self.move_step, self.zoom_step]);
+        Ok(bytes)
+    }
+
+    fn position(&self, state: &[u8], axis: CropAxis) -> Result<i64> {
+        if state.len() != usize::from(self.len) {
+            bail!(
+                "the crop state read back {} bytes, but it's {} bytes long",
+                state.len(),
+                self.len
+            );
+        }
+        let offset = match axis {
+            CropAxis::Horizontal => self.x,
+            CropAxis::Vertical => self.y,
+        };
+        let raw = u16::from_le_bytes([state[offset], state[offset + 1]]);
+        Ok((i64::from(raw) * 100 + 32767) / 65535)
+    }
+}
+
+fn percent_to_u16(percent: i64) -> Result<u16> {
+    if !(0..=100).contains(&percent) {
+        bail!("a crop position goes from 0 to 100%, so {percent} is out of range");
+    }
+    // 50% is 32767, the centre the camera itself uses.
+    Ok(((percent * 65535 + 50) / 100) as u16)
+}
+
+/// A condition on another of the camera's controls, standard or vendor,
+/// named by key.
+#[derive(Debug)]
+pub enum ActiveWhen {
+    /// The control must have this value.
+    Equals { key: &'static str, value: i64 },
+    /// The control must be above this value.
+    Above { key: &'static str, value: i64 },
+}
+
+impl ActiveWhen {
+    /// Returns whether the condition holds, given the other control's value,
+    /// or `None` if it couldn't be read.
+    pub fn holds(&self, value_of: impl Fn(&str) -> Option<i64>) -> bool {
+        match *self {
+            ActiveWhen::Equals { key, value } => value_of(key) == Some(value),
+            ActiveWhen::Above { key, value } => value_of(key).is_some_and(|now| now > value),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -123,6 +242,7 @@ impl ValueKind {
         match self {
             ValueKind::Menu { .. } | ValueKind::Switch { .. } => 1,
             ValueKind::MenuBits { len, .. } | ValueKind::Flag { len, .. } => *len,
+            ValueKind::Crop { .. } => 8,
             ValueKind::U16 { .. } => 2,
             ValueKind::I16 { .. } => 2,
         }
@@ -208,6 +328,7 @@ impl VendorControl {
                 }
                 Ok(bytes)
             }
+            ValueKind::Crop { axis, state } => state.record(current, *axis, value),
         }
     }
 
@@ -224,6 +345,7 @@ impl VendorControl {
             (ValueKind::Flag { len, offset, mask }, bytes) if bytes.len() == usize::from(*len) => {
                 Ok(i64::from(bytes[*offset] & mask == *mask))
             }
+            (ValueKind::Crop { axis, state }, bytes) => state.position(bytes, *axis),
             (ValueKind::U16 { .. }, [low, high]) => {
                 Ok(i64::from(u16::from_le_bytes([*low, *high])))
             }
@@ -252,12 +374,28 @@ const BACKENDS: &[&Backend] = &[&insta360::BACKEND, &logitech::BACKEND];
 
 /// Reads a vendor control's current value.
 pub fn read(device: &VideoDevice, camera: &Camera, control: &VendorControl) -> Result<i64> {
-    let unit = unit_id(camera, control)?;
-    let len = control.value.len();
-    let bytes = device
-        .xu_get(unit, control.selector, Get::Current, len)
-        .with_context(|| format!("couldn't read {} from {}", control.key, camera.name()))?;
+    let bytes = match &control.value {
+        ValueKind::Crop { state, .. } => read_crop_state(device, camera, control, state)?,
+        _ => {
+            let unit = unit_id(camera, control.unit, control.key)?;
+            device
+                .xu_get(unit, control.selector, Get::Current, control.value.len())
+                .with_context(|| format!("couldn't read {} from {}", control.key, camera.name()))?
+        }
+    };
     control.decode(&bytes)
+}
+
+fn read_crop_state(
+    device: &VideoDevice,
+    camera: &Camera,
+    control: &VendorControl,
+    state: &CropState,
+) -> Result<Vec<u8>> {
+    let unit = unit_id(camera, state.unit, control.key)?;
+    device
+        .xu_get(unit, state.selector, Get::Current, state.len)
+        .with_context(|| format!("couldn't read {} from {}", control.key, camera.name()))
 }
 
 /// Writes a vendor control, after checking that the selector isn't forbidden
@@ -285,7 +423,7 @@ pub fn write(
         );
     }
 
-    let unit = unit_id(camera, control)?;
+    let unit = unit_id(camera, control.unit, control.key)?;
     let camera_len = device.xu_len(unit, control.selector).with_context(|| {
         format!(
             "couldn't ask {} the length of {}",
@@ -307,6 +445,7 @@ pub fn write(
         ValueKind::MenuBits { .. } | ValueKind::Flag { .. } => device
             .xu_get(unit, control.selector, Get::Current, camera_len)
             .with_context(|| format!("couldn't read {} from {}", control.key, camera.name()))?,
+        ValueKind::Crop { state, .. } => read_crop_state(device, camera, control, state)?,
         _ => Vec::new(),
     };
     let bytes = control.encode(value, &current)?;
@@ -316,19 +455,14 @@ pub fn write(
 }
 
 /// Finds the ID of the control's unit on this camera.
-fn unit_id(camera: &Camera, control: &VendorControl) -> Result<u8> {
+fn unit_id(camera: &Camera, guid: Guid, key: &str) -> Result<u8> {
     let unit = camera
         .video_control
         .as_ref()
-        .and_then(|video_control| video_control.extension_unit(control.unit));
+        .and_then(|video_control| video_control.extension_unit(guid));
     match unit {
         Some(unit) => Ok(unit.id),
-        None => bail!(
-            "{} has no extension unit {} for {}",
-            camera.name(),
-            control.unit,
-            control.key
-        ),
+        None => bail!("{} has no extension unit {guid} for {key}", camera.name(),),
     }
 }
 
@@ -377,6 +511,33 @@ mod tests {
         assert_eq!(flip.encode(1, &current).unwrap(), [0xc4, 0x11]);
         assert!(hdr.encode(2, &current).is_err());
         assert!(hdr.encode(1, &[0xc4]).is_err());
+    }
+
+    #[test]
+    fn crop_writes_keep_the_other_axis_and_the_zoom() {
+        // The Link 2C Pro's video mode record at zoom 200, crop centred,
+        // as read on 2026-12-25 (firmware 2.00); only the bytes the crop
+        // uses are filled in.
+        let mut state = [0u8; 61];
+        state[38..42].copy_from_slice(&[0xff, 0x7f, 0xff, 0x7f]);
+        state[50..52].copy_from_slice(&[0xc8, 0x00]);
+        let pan = insta360_control("digital_pan");
+        let tilt = insta360_control("digital_tilt");
+        assert_eq!(pan.decode(&state).unwrap(), 50);
+        assert_eq!(tilt.decode(&state).unwrap(), 50);
+        assert_eq!(
+            pan.encode(100, &state).unwrap(),
+            [0xc8, 0x00, 0xff, 0xff, 0xff, 0x7f, 20, 20]
+        );
+        assert_eq!(
+            tilt.encode(0, &state).unwrap(),
+            [0xc8, 0x00, 0xff, 0x7f, 0x00, 0x00, 20, 20]
+        );
+        // Where the camera clamped 80% at zoom 200.
+        state[38..40].copy_from_slice(&[0x6f, 0xbd]);
+        assert_eq!(pan.decode(&state).unwrap(), 74);
+        assert!(pan.encode(101, &state).is_err());
+        assert!(pan.encode(50, &state[..52]).is_err());
     }
 
     #[test]

@@ -405,7 +405,9 @@ Roughly in order, but pick what unblocks the most. Each stage ends usable.
       vertical flip (unit 9 selector 27, a bitmask) are verified on the 2C
       Pro; white balance is standard UVC on it. Colour filters are left.
 - [ ] Video modes, tracking speed and style, digital pan, tilt and zoom on the
-      2C, presets.
+      2C, presets. Digital pan and tilt (unit 10 selector 19) are verified
+      on the 2C Pro and replace its standard pan and tilt, which do nothing;
+      zoom is the standard control.
 - [ ] Gestures, privacy mode, microphone modes, device status. Gestures on
       or off and noise reduction are written and read back, waiting on a
       check of their effect (see "Waiting for Jack").
