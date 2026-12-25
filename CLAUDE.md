@@ -123,11 +123,6 @@ Things that need a person in front of the camera, or a decision:
   `iris` open on a camera: unplug it (the window should say it was
   unplugged), plug it back in (the preview should come back, with your
   saved settings), and plug in the other camera (it should join the list).
-- Decision: the segmentation model for background blur. The candidate is
-  MediaPipe's selfie segmentation (Apache-2.0, 256×256 input, small),
-  run with tract; it's published as TFLite, so it may need converting to
-  ONNX first, which needs checking. Ship the weights in the repository and package (simple,
-  works offline), or download them on first use?
 
 ## Architecture
 
@@ -198,8 +193,17 @@ controls with a vendor-specific ID when nothing generic fits. Groups:
   repository. The preview starts with `gdk::MemoryTexture` and can move to
   `GdkDmabufTexture` if copying frames costs too much.
 - **Pure Rust inference** (decided 2026-12-24): tract on the CPU first, since
-  the models we need are small (a 256×256 selfie segmentation model, a face
-  detector). burn with its wgpu backend if tract is too slow.
+  the models we need are small (a 192×192 segmentation model, a face
+  detector). burn with its wgpu backend if tract is too slow. tract-linalg
+  assembles its own SIMD kernels with `cc` at build time; it links no C
+  library.
+- **PP-HumanSeg for segmentation** (2026-12-24): PaddlePaddle's model,
+  Apache-2.0, as OpenCV's model zoo converted it to ONNX. One 192×192
+  frame takes 26.5 ms on one thread of the development machine's CPU.
+  MediaPipe's selfie segmenter (also Apache-2.0) was the first choice, but
+  it uses a custom TFLite operator (`Convolution2DTransposeBias`) that
+  tract-tflite can't load, and converting it needs TensorFlow, which is
+  broken in nixpkgs. RobustVideoMatting is GPL-3.0, so no.
 - **iris owns the physical camera.** Only one process can stream a UVC
   camera, and Insta360 cameras ignore XU writes when nothing is streaming, so
   iris holds the stream and every other app uses the virtual camera.
@@ -232,9 +236,12 @@ controls with a vendor-specific ID when nothing generic fits. Groups:
 
 ### Open questions
 
-- Which segmentation and face models, after checking licences (MediaPipe's
-  selfie segmentation is Apache-2.0; RobustVideoMatting is GPL-3.0, so no).
-  Ship weights in the package or download them on first use?
+- Ship model weights in the package, or download them on first use?
+  Punted for now (2026-12-24): `vision::model_path` looks in
+  `$XDG_DATA_HOME/iris/models/`, then `models/`, which is in this clone's
+  `.git/info/exclude`. To get the segmentation model:
+  `curl -L -o models/pphumanseg.onnx https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/human_segmentation_pphumanseg/human_segmentation_pphumanseg_2023mar.onnx`
+- Which face detection model, after checking its licence.
 - Is the PipeWire camera path good enough in Chrome and Firefox by default
   yet? Check before deciding which output is the default.
 - The service split: when the window closes, keep the virtual camera running

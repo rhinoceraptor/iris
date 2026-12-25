@@ -9,3 +9,4 @@ pub mod output;
 pub mod pipeline;
 pub mod probe;
 pub mod profiles;
+pub mod vision;
