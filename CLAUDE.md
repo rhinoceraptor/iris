@@ -94,6 +94,11 @@ Things that need a person in front of the camera, or a decision:
   (it should do nothing), then `gestures=on` and try again. For noise
   reduction, record the camera's microphone with it on and off. If they
   work, add `LINK_2C_PRO_FIRMWARE_2_00` to their `verified_on`.
+- C920 `led_mode` writes the right bits but nobody has looked at the light.
+  Start a stream (open `iris` on the C920), then `iris set 046d:082d
+  led_mode=off --unverified` (the light should go out), `led_mode=blink`,
+  and back to `led_mode=auto`. If it works, add a `Verified` entry for
+  0x082d to it in `backend::logitech`.
 - Hotplug in the window is untested, because unplugging needs a person. With
   `iris` open on a camera: unplug it (the window should say it was
   unplugged), plug it back in (the preview should come back, with your
@@ -390,6 +395,8 @@ Roughly in order, but pick what unblocks the most. Each stage ends usable.
 
 ### 6. Logitech
 - [ ] Match the C920's XUs to known Logitech controls (LED, focus, and so on).
+      `backend::logitech` has the LED mode (written, not yet confirmed by
+      eye), and forbids unit 6.
 - [ ] Logitech Capture's software features: two camera layouts, text
       overlays, chroma key, filters.
 

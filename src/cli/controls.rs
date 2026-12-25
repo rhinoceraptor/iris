@@ -174,7 +174,7 @@ fn find_control(device: &VideoDevice, camera: &Camera, key: &str) -> Result<Foun
 
 fn describe_vendor(control: &VendorControl) -> String {
     match &control.value {
-        ValueKind::Menu { items } => {
+        ValueKind::Menu { items } | ValueKind::MenuBits { items, .. } => {
             let items: Vec<String> = items
                 .iter()
                 .map(|item| format!("{} {}", item.value, item.label))
@@ -191,11 +191,12 @@ fn describe_vendor(control: &VendorControl) -> String {
 
 fn show_vendor_value(control: &VendorControl, value: i64) -> String {
     match &control.value {
-        ValueKind::Menu { items } => match items.iter().find(|item| i64::from(item.value) == value)
-        {
-            Some(item) => item.label.to_string(),
-            None => format!("{value} (not in the menu)"),
-        },
+        ValueKind::Menu { items } | ValueKind::MenuBits { items, .. } => {
+            match items.iter().find(|item| i64::from(item.value) == value) {
+                Some(item) => item.label.to_string(),
+                None => format!("{value} (not in the menu)"),
+            }
+        }
         ValueKind::U16 { .. } | ValueKind::I16 { .. } => value.to_string(),
         ValueKind::Switch { .. } => {
             if value != 0 {
@@ -213,7 +214,7 @@ fn parse_vendor_value(control: &VendorControl, text: Option<&str>) -> Result<i64
         bail!("{key} needs a value, as in {key}=VALUE");
     };
     match &control.value {
-        ValueKind::Menu { items } => {
+        ValueKind::Menu { items } | ValueKind::MenuBits { items, .. } => {
             let by_label = items
                 .iter()
                 .find(|item| item.label.eq_ignore_ascii_case(text));

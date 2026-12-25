@@ -142,52 +142,52 @@ const CONTROLS: &[VendorControl] = &[
 const FORBIDDEN: &[Forbidden] = &[
     Forbidden {
         unit: UNIT_SETTINGS,
-        selector: 1,
+        selector: Some(1),
         reason: "EXEC_SCRIPT in the vendor app's names",
     },
     Forbidden {
         unit: UNIT_SETTINGS,
-        selector: 8,
+        selector: Some(8),
         reason: "firmware upgrade",
     },
     Forbidden {
         unit: UNIT_SETTINGS,
-        selector: 12,
+        selector: Some(12),
         reason: "serial number",
     },
     Forbidden {
         unit: UNIT_SETTINGS,
-        selector: 13,
+        selector: Some(13),
         reason: "device licence",
     },
     Forbidden {
         unit: UNIT_SETTINGS,
-        selector: 15,
+        selector: Some(15),
         reason: "file download, on some firmware",
     },
     Forbidden {
         unit: UNIT_SETTINGS,
-        selector: 16,
+        selector: Some(16),
         reason: "file upload, on some firmware",
     },
     Forbidden {
         unit: UNIT_SETTINGS,
-        selector: 17,
+        selector: Some(17),
         reason: "USB mode switch: the camera leaves /dev/video*",
     },
     Forbidden {
         unit: UNIT_SETTINGS,
-        selector: 23,
+        selector: Some(23),
         reason: "public key",
     },
     Forbidden {
         unit: UNIT_EXTRA,
-        selector: 2,
+        selector: Some(2),
         reason: "factory reset and reboot, in open-360-link's numbering",
     },
     Forbidden {
         unit: UNIT_EXTRA,
-        selector: 17,
+        selector: Some(17),
         reason: "reboots the camera, according to link2ctl",
     },
 ];

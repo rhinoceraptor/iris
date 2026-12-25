@@ -172,7 +172,7 @@ pub fn list(device: &VideoDevice, camera: &Camera) -> Result<Vec<CameraControl>>
 
 fn vendor_control(backend: &'static Backend, control: &'static VendorControl) -> CameraControl {
     let kind = match &control.value {
-        ValueKind::Menu { items } => Kind::Menu {
+        ValueKind::Menu { items } | ValueKind::MenuBits { items, .. } => Kind::Menu {
             items: items
                 .iter()
                 .map(|item| MenuItem {

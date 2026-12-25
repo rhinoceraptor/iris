@@ -7,6 +7,7 @@
 //! through `write`, which checks both.
 
 pub mod insta360;
+pub mod logitech;
 
 use std::time::Duration;
 
@@ -73,6 +74,14 @@ pub enum ValueKind {
     /// One byte, `on` when on and zero when off. Any value other than zero
     /// reads as on.
     Switch { on: u8 },
+    /// A menu held in the bits `mask` of byte `offset` of a `len`-byte
+    /// record. Writing reads the record first and changes only those bits.
+    MenuBits {
+        len: u16,
+        offset: usize,
+        mask: u8,
+        items: &'static [MenuItem],
+    },
 }
 
 /// A condition on another vendor control: its key, and the value it must
@@ -93,8 +102,15 @@ pub struct MenuItem {
 #[derive(Debug)]
 pub struct Forbidden {
     pub unit: Guid,
-    pub selector: u8,
+    /// The selector, or `None` to forbid every selector of the unit.
+    pub selector: Option<u8>,
     pub reason: &'static str,
+}
+
+impl Forbidden {
+    fn covers(&self, unit: Guid, selector: u8) -> bool {
+        self.unit == unit && self.selector.is_none_or(|forbidden| forbidden == selector)
+    }
 }
 
 impl ValueKind {
@@ -102,6 +118,7 @@ impl ValueKind {
     fn len(&self) -> u16 {
         match self {
             ValueKind::Menu { .. } | ValueKind::Switch { .. } => 1,
+            ValueKind::MenuBits { len, .. } => *len,
             ValueKind::U16 { .. } => 2,
             ValueKind::I16 { .. } => 2,
         }
@@ -116,9 +133,11 @@ impl VendorControl {
             .any(|verified| verified.product_id == camera.usb.id.product)
     }
 
-    /// Writes a value as the camera expects it. Returns an error for a value
-    /// out of range or not in the menu.
-    fn encode(&self, value: i64) -> Result<Vec<u8>> {
+    /// Writes a value as the camera expects it. `current` is the control's
+    /// current bytes, for kinds that change only part of a record, and empty
+    /// otherwise. Returns an error for a value out of range or not in the
+    /// menu.
+    fn encode(&self, value: i64, current: &[u8]) -> Result<Vec<u8>> {
         match &self.value {
             ValueKind::Menu { items } => {
                 match items.iter().find(|item| i64::from(item.value) == value) {
@@ -149,6 +168,26 @@ impl VendorControl {
                 1 => Ok(vec![*on]),
                 _ => bail!("{} is 1 for on or 0 for off, not {value}", self.key),
             },
+            ValueKind::MenuBits {
+                len,
+                offset,
+                mask,
+                items,
+            } => {
+                let Some(item) = items.iter().find(|item| i64::from(item.value) == value) else {
+                    bail!("{} has no menu item {value}", self.key);
+                };
+                if current.len() != usize::from(*len) {
+                    bail!(
+                        "{} read back {} bytes, but it's {len} bytes long",
+                        self.key,
+                        current.len()
+                    );
+                }
+                let mut bytes = current.to_vec();
+                bytes[*offset] = (bytes[*offset] & !mask) | (item.value & mask);
+                Ok(bytes)
+            }
         }
     }
 
@@ -156,6 +195,12 @@ impl VendorControl {
         match (&self.value, bytes) {
             (ValueKind::Menu { .. }, [byte]) => Ok(i64::from(*byte)),
             (ValueKind::Switch { .. }, [byte]) => Ok(i64::from(*byte != 0)),
+            (
+                ValueKind::MenuBits {
+                    len, offset, mask, ..
+                },
+                bytes,
+            ) if bytes.len() == usize::from(*len) => Ok(i64::from(bytes[*offset] & mask)),
             (ValueKind::U16 { .. }, [low, high]) => {
                 Ok(i64::from(u16::from_le_bytes([*low, *high])))
             }
@@ -180,7 +225,7 @@ pub fn for_camera(camera: &Camera) -> Option<&'static Backend> {
         .find(|backend| backend.vendor_id == id.vendor && backend.product_ids.contains(&id.product))
 }
 
-const BACKENDS: &[&Backend] = &[&insta360::BACKEND];
+const BACKENDS: &[&Backend] = &[&insta360::BACKEND, &logitech::BACKEND];
 
 /// Reads a vendor control's current value.
 pub fn read(device: &VideoDevice, camera: &Camera, control: &VendorControl) -> Result<i64> {
@@ -205,7 +250,7 @@ pub fn write(
     if let Some(forbidden) = backend
         .forbidden
         .iter()
-        .find(|forbidden| forbidden.unit == control.unit && forbidden.selector == control.selector)
+        .find(|forbidden| forbidden.covers(control.unit, control.selector))
     {
         // A mistake in a backend's tables, which the tests should catch.
         bail!(
@@ -234,7 +279,14 @@ pub fn write(
         );
     }
 
-    let bytes = control.encode(value)?;
+    // Kinds that change part of a record need the rest of it as it is now.
+    let current = match control.value {
+        ValueKind::MenuBits { .. } => device
+            .xu_get(unit, control.selector, Get::Current, camera_len)
+            .with_context(|| format!("couldn't read {} from {}", control.key, camera.name()))?,
+        _ => Vec::new(),
+    };
+    let bytes = control.encode(value, &current)?;
     device
         .xu_set(unit, control.selector, &bytes)
         .with_context(|| format!("couldn't set {} on {}", control.key, camera.name()))
@@ -261,13 +313,46 @@ fn unit_id(camera: &Camera, control: &VendorControl) -> Result<u8> {
 mod tests {
     use super::*;
 
+    fn led_mode() -> &'static VendorControl {
+        logitech::BACKEND
+            .controls
+            .iter()
+            .find(|control| control.key == "led_mode")
+            .unwrap()
+    }
+
+    #[test]
+    fn menu_bits_change_only_their_bits() {
+        // The C920's LED record as it comes, with the mode on auto (3).
+        let current = [0x01, 0xf3, 0x01, 0x00, 0x03];
+        let bytes = led_mode().encode(0, &current).unwrap();
+        assert_eq!(bytes, [0x01, 0xf0, 0x01, 0x00, 0x03]);
+        assert_eq!(led_mode().decode(&bytes).unwrap(), 0);
+        assert_eq!(led_mode().decode(&current).unwrap(), 3);
+    }
+
+    #[test]
+    fn menu_bits_refuse_a_record_of_the_wrong_length() {
+        assert!(led_mode().encode(1, &[0x01, 0x03]).is_err());
+        assert!(led_mode().decode(&[0x01, 0x03]).is_err());
+    }
+
+    #[test]
+    fn a_unit_wide_forbidden_entry_covers_every_selector() {
+        let forbidden = &logitech::BACKEND.forbidden[0];
+        assert!(forbidden.covers(logitech::UNIT_DEBUG, 1));
+        assert!(forbidden.covers(logitech::UNIT_DEBUG, 31));
+        assert!(!forbidden.covers(logitech::UNIT_PERIPHERAL, 9));
+    }
+
     #[test]
     fn no_backend_has_a_control_on_a_forbidden_selector() {
         for backend in BACKENDS {
             for control in backend.controls {
-                let forbidden = backend.forbidden.iter().find(|forbidden| {
-                    forbidden.unit == control.unit && forbidden.selector == control.selector
-                });
+                let forbidden = backend
+                    .forbidden
+                    .iter()
+                    .find(|forbidden| forbidden.covers(control.unit, control.selector));
                 assert!(
                     forbidden.is_none(),
                     "{} control {} is on a forbidden selector",

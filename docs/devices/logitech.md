@@ -51,6 +51,17 @@ Still to do: match units 9 and 10 to the controls in the kernel's
 `uvc_ctrl.c` and libwebcam's `logitech.xml` (focus motor, pan and tilt
 reset, and so on).
 
+### LED mode, written but not yet confirmed
+
+On 2026-12-24, firmware 0.11: libwebcam's `logitech.xml` defines "LED1 Mode"
+on Logitech's "V3" cameras as the peripheral unit's selector 9, a 5-byte
+record (which our C920's `GET_LEN` and `GET_INFO` match), with the mode in
+the low two bits of byte 1 (0 off, 1 on, 2 blink, 3 auto) and the blink
+frequency in byte 3. Ours reads `01 03 01 00 03`, so auto. Writing off, then
+blink, then auto changed only those two bits each time (`01 00 …`,
+`01 02 …`, back to `01 03 …`). Whether the light really goes off isn't
+checked yet, so `led_mode` is unverified.
+
 ## Extension unit controls
 
 The old way to reach these was `uvcdynctrl`, which maps XU controls to V4L2
