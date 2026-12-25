@@ -1,18 +1,26 @@
 //! The GTK window: a list of cameras on the left, and the chosen camera's
 //! preview and controls on the right.
 
+mod controls;
 mod preview;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use relm4::adw::prelude::*;
-use relm4::gtk::gdk;
+use relm4::gtk::{gdk, glib};
 use relm4::{ComponentParts, ComponentSender, RelmApp, RelmWidgetExt, SimpleComponent, adw, gtk};
 
+use iris::controls::{CameraControl, WriteResult, Writer};
 use iris::device::v4l2::VideoDevice;
 use iris::device::{self, Camera};
 
+use controls::ControlsPanel;
 use preview::Preview;
+
+/// How often to read the controls again, to show changes the camera makes
+/// itself, such as the ISO chosen by auto exposure.
+const REFRESH_INTERVAL: Duration = Duration::from_secs(1);
 
 pub const APP_ID: &str = "io.github.rhinoceraptor.Iris";
 
@@ -28,12 +36,27 @@ struct App {
     selected: Option<usize>,
     /// Set when listing the cameras failed, to show in place of the list.
     error: Option<String>,
-    /// The selected camera's preview, while it's streaming.
-    preview: Option<Preview>,
+    /// The selected camera, opened.
+    session: Option<Session>,
     /// The newest frame shown.
     frame: Option<gdk::Texture>,
     /// Why the selected camera can't be shown, if it can't.
     preview_error: Option<String>,
+    /// Holds the selected camera's controls panel.
+    controls_holder: gtk::Box,
+    toasts: adw::ToastOverlay,
+}
+
+/// The selected camera, open, with its preview and controls.
+struct Session {
+    device: Arc<VideoDevice>,
+    camera: Camera,
+    controls: Vec<CameraControl>,
+    panel: ControlsPanel,
+    writer: Writer,
+    /// The preview, while it's streaming. Insta360 cameras also need this
+    /// stream for their vendor controls to take effect.
+    preview: Option<Preview>,
 }
 
 #[derive(Debug)]
@@ -41,6 +64,10 @@ enum Message {
     Select(usize),
     FrameReady,
     PreviewFailed(String),
+    /// The user changed a control in the panel: its index, and the new value.
+    ControlChanged(usize, i64),
+    Written(WriteResult),
+    Refresh,
 }
 
 #[relm4::component]
@@ -80,7 +107,12 @@ impl SimpleComponent for App {
                     adw::ToolbarView {
                         add_top_bar = &adw::HeaderBar {},
 
+                        #[local_ref]
+                        toasts -> adw::ToastOverlay {
+                        gtk::Box {
                         gtk::Stack {
+                            set_hexpand: true,
+
                             add_named[Some("status")] = &adw::StatusPage {
                                 #[watch]
                                 set_title: &model.status_title(),
@@ -101,6 +133,20 @@ impl SimpleComponent for App {
                             // order written, and the page must exist first.
                             #[watch]
                             set_visible_child_name: if model.frame.is_some() { "preview" } else { "status" },
+                        },
+
+                        gtk::Separator {
+                            #[watch]
+                            set_visible: model.session.is_some(),
+                        },
+
+                        #[local_ref]
+                        controls_holder -> gtk::Box {
+                            set_width_request: 440,
+                            #[watch]
+                            set_visible: model.session.is_some(),
+                        },
+                        },
                         },
                     },
                 },
@@ -123,14 +169,24 @@ impl SimpleComponent for App {
             cameras,
             selected: None,
             error,
-            preview: None,
+            session: None,
             frame: None,
             preview_error: None,
+            controls_holder: gtk::Box::new(gtk::Orientation::Vertical, 0),
+            toasts: adw::ToastOverlay::new(),
         };
         if let Some(index) = selected {
             model.select(index, &sender);
         }
+        let controls_holder = model.controls_holder.clone();
+        let toasts = model.toasts.clone();
         let widgets = view_output!();
+
+        let input = sender.input_sender().clone();
+        glib::timeout_add_local(REFRESH_INTERVAL, move || {
+            input.emit(Message::Refresh);
+            glib::ControlFlow::Continue
+        });
 
         for camera in &model.cameras {
             let row = adw::ActionRow::builder()
@@ -152,15 +208,38 @@ impl SimpleComponent for App {
         match message {
             Message::Select(index) => self.select(index, &sender),
             Message::FrameReady => {
-                if let Some(frame) = self.preview.as_ref().and_then(Preview::take_frame) {
+                let preview = self
+                    .session
+                    .as_ref()
+                    .and_then(|session| session.preview.as_ref());
+                if let Some(frame) = preview.and_then(Preview::take_frame) {
                     self.frame = Some(frame);
                 }
             }
             Message::PreviewFailed(error) => {
-                self.preview = None;
+                if let Some(session) = &mut self.session {
+                    session.preview = None;
+                }
                 self.frame = None;
                 self.preview_error = Some(error);
             }
+            Message::ControlChanged(index, value) => {
+                if let Some(session) = &self.session
+                    && let Some(control) = session.controls.get(index)
+                {
+                    session.writer.set(control, value);
+                }
+            }
+            Message::Written(WriteResult::Written { .. }) => {
+                // Other controls may have changed with it: turning automatic
+                // white balance off makes the temperature active.
+                self.refresh_controls();
+            }
+            Message::Written(WriteResult::Failed { error, .. }) => {
+                self.toasts.add_toast(adw::Toast::new(&error));
+                self.refresh_controls();
+            }
+            Message::Refresh => self.refresh_controls(),
         }
     }
 }
@@ -173,8 +252,10 @@ impl App {
             return;
         };
         self.selected = Some(index);
-        // Stop the old stream before opening the new one.
-        self.preview = None;
+        // Close the old camera before opening the new one.
+        if let Some(session) = self.session.take() {
+            self.controls_holder.remove(&session.panel.page);
+        }
         self.frame = None;
         self.preview_error = None;
 
@@ -189,14 +270,69 @@ impl App {
                 return;
             }
         };
-        let input = sender.input_sender().clone();
-        self.preview = Some(Preview::start(device, move |event| {
-            let message = match event {
-                preview::Event::FrameReady => Message::FrameReady,
-                preview::Event::Failed(error) => Message::PreviewFailed(error),
-            };
-            input.emit(message);
-        }));
+        let controls = match iris::controls::list(&device, camera) {
+            Ok(controls) => controls,
+            Err(error) => {
+                self.toasts.add_toast(adw::Toast::new(&format!(
+                    "Couldn't list the controls: {error:#}"
+                )));
+                Vec::new()
+            }
+        };
+        let panel = {
+            let input = sender.input_sender().clone();
+            ControlsPanel::new(&controls, move |index, value| {
+                input.emit(Message::ControlChanged(index, value));
+            })
+        };
+        self.controls_holder.append(&panel.page);
+        let writer = {
+            let input = sender.input_sender().clone();
+            Writer::start(device.clone(), camera.clone(), move |result| {
+                input.emit(Message::Written(result));
+            })
+        };
+        let preview = {
+            let input = sender.input_sender().clone();
+            Preview::start(device.clone(), move |event| {
+                let message = match event {
+                    preview::Event::FrameReady => Message::FrameReady,
+                    preview::Event::Failed(error) => Message::PreviewFailed(error),
+                };
+                input.emit(message);
+            })
+        };
+        self.session = Some(Session {
+            device,
+            camera: camera.clone(),
+            controls,
+            panel,
+            writer,
+            preview: Some(preview),
+        });
+        self.refresh_controls();
+    }
+
+    /// Reads every control from the camera and shows the values in the
+    /// panel. Lists the controls again too, since whether each is active
+    /// can change.
+    fn refresh_controls(&mut self) {
+        let Some(session) = &mut self.session else {
+            return;
+        };
+        // Keep the old list if the new one doesn't match the panel; a camera
+        // doesn't change which controls it has while open.
+        if let Ok(controls) = iris::controls::list(&session.device, &session.camera)
+            && session.panel.matches(&controls)
+        {
+            session.controls = controls;
+        }
+        let values: Vec<Option<i64>> = session
+            .controls
+            .iter()
+            .map(|control| control.read(&session.device, &session.camera).ok())
+            .collect();
+        session.panel.show(&session.controls, &values);
     }
 
     fn selected_camera(&self) -> Option<&Camera> {

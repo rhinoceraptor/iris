@@ -106,7 +106,7 @@ later move into a background service behind D-Bus without changing either.
 | Module | Job |
 |---|---|
 | `device/` | Find cameras (sysfs, hotplug through a netlink uevent socket), open V4L2 nodes, parse UVC descriptors from sysfs to find units by GUID, `UVCIOC_CTRL_QUERY`, hidraw |
-| `controls` | The generic control model below |
+| `controls` | The generic control model below: one list per camera of standard and verified vendor controls, grouped, and a `Writer` thread that keeps only the newest value per control and spaces vendor writes |
 | `backend/` | `generic` (whatever V4L2 offers), `insta360`, `logitech`, `elgato`. Each is a table of vendor controls (unit GUID, selector, encoding, the models it's verified on) and forbidden selectors, with quirks such as write spacing and "only while streaming". All XU writes go through `backend::write`, which refuses forbidden selectors and lengths that disagree with `GET_LEN`. `iris set` refuses controls not verified on the camera's model without `--unverified` |
 | `capture` | Stream from a camera, choose formats, keep the stream open for backends that need it |
 | `decode` | MJPEG and YUYV to frames. Pure Rust (zune-jpeg) first |
@@ -247,7 +247,8 @@ The dev shell has `v4l2-ctl` and `lsusb` for looking at cameras.
   in `tests/fixtures/`, through a fake device.
 - **Hardware tests:** `#[ignore]` tests that use real cameras, run with
   `just hw-test`. They skip a camera that isn't plugged in, put every control
-  back as they found it, and only write through verified controls.
+  back as they found it, and only write through verified controls. They're
+  in `tests/hardware.rs`.
 - **Pipeline tests:** compare stage output with reference images, within a
   tolerance, where a GPU or a software Vulkan driver (lavapipe) is available.
 
@@ -350,9 +351,9 @@ Roughly in order, but pick what unblocks the most. Each stage ends usable.
       need it. Basic mmap streaming is in `device::v4l2::Stream`, used by
       `iris snapshot`.
 - [ ] MJPEG and YUYV decoding; measure 4K MJPEG.
-- [ ] GTK4 window: camera list, preview, control panels built from the
-      control model. The camera list and a 720p MJPEG preview (decoded by
-      GTK's image loader on a thread, in `ui::preview`) are done.
+- [x] GTK4 window: camera list, preview, control panels built from the
+      control model. The preview is 720p MJPEG decoded by GTK's image loader
+      on a thread (`ui::preview`); the panel is `ui::controls`.
 
 ### 4. Virtual camera and pipeline
 - [ ] v4l2loopback output, passthrough first.
