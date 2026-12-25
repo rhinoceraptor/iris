@@ -23,8 +23,9 @@ fmt:
 check:
     nix flake check
 
+# Live MJPEG decoding needs optimizations to keep up at 1080p.
 run *args="":
-    cargo run -- {{args}}
+    cargo run --release -- {{args}}
 
 # Screenshot the GUI in a headless sway session, without a display
 screenshot out="screenshot.png" seconds="3":

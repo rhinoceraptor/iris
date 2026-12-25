@@ -153,6 +153,21 @@ impl<'a> Stream<'a> {
         self.format
     }
 
+    /// Wait for a frame, then skip any backlog before decoding a live preview.
+    pub fn latest_frame(&mut self, timeout: Duration) -> Result<Option<Vec<u8>>> {
+        let Some(mut frame) = self.next_frame(timeout)? else {
+            return Ok(None);
+        };
+        // Bound the drain even if new frames arrive as fast as we dequeue.
+        for _ in 1..self.buffers.len() {
+            let Some(newer) = self.next_frame(Duration::ZERO)? else {
+                break;
+            };
+            frame = newer;
+        }
+        Ok(Some(frame))
+    }
+
     /// Waits for the next frame, for at most `timeout`, and returns a copy of
     /// it. Returns `None` if no frame came in time: cameras can take a few
     /// seconds to send their first one.

@@ -157,7 +157,7 @@ fn stream_frames(
     let mut virtual_camera_failed = false;
     let mut last_frame = Instant::now();
     while !shared.stop.load(Ordering::Relaxed) {
-        let Some(data) = stream.next_frame(POLL_INTERVAL)? else {
+        let Some(data) = stream.latest_frame(POLL_INTERVAL)? else {
             if last_frame.elapsed() > FRAME_TIMEOUT {
                 bail!(
                     "{} sent no frame for {FRAME_TIMEOUT:?}",
