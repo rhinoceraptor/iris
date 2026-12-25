@@ -25,3 +25,8 @@ check:
 
 run *args="":
     cargo run -- {{args}}
+
+# Screenshot the GUI in a headless sway session, without a display
+screenshot out="screenshot.png" seconds="3":
+    cargo build
+    nix shell nixpkgs#sway nixpkgs#grim -c tools/screenshot.sh {{out}} {{seconds}}

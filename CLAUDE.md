@@ -115,7 +115,7 @@ later move into a background service behind D-Bus without changing either.
 | `output/` | `v4l2loopback`, `pipewire`, and frames for the preview |
 | `profiles` | Settings per camera (by serial number) as TOML in `$XDG_CONFIG_HOME/iris`, applied again on reconnect |
 | `protocol` | Commands and events between the engine and its clients |
-| `ui/` | GTK4 and libadwaita, with relm4 |
+| `ui/` | In the binary, not the library, so the library never links GTK: GTK4 and libadwaita, with relm4. `iris` with no command opens it |
 | `probe` | The read only probe of every extension unit selector, behind `iris probe` |
 | `cli/` | In the binary, not the library: one module per command (`list`, `controls` with `get` and `set`, `watch`, `snapshot`, `probe`); `main.rs` holds the argument definitions |
 
@@ -147,7 +147,10 @@ controls with a vendor-specific ID when nothing generic fits. Groups:
 ### Decisions and why
 
 - **GTK4 and libadwaita, with relm4** (decided 2026-12-24). A native Linux
-  desktop app. The preview starts with `gdk::MemoryTexture` and can move to
+  desktop app. relm4's `gnome_47` feature sets the oldest versions we need
+  (GTK 4.16, libadwaita 1.6); raise it only for a feature that needs it. The
+  application ID is `io.github.rhinoceraptor.Iris`, after the GitHub
+  repository. The preview starts with `gdk::MemoryTexture` and can move to
   `GdkDmabufTexture` if copying frames costs too much.
 - **Pure Rust inference** (decided 2026-12-24): tract on the CPU first, since
   the models we need are small (a 256×256 selfie segmentation model, a face
@@ -226,7 +229,13 @@ cargo fmt
 nix build                   # the package in result/bin/iris
 nix flake check             # build and tests, clippy and fmt, as CI will run them
 just hw-test                # #[ignore]d tests against the cameras plugged in
+just screenshot OUT.png     # the GUI in a headless sway session, saved as a PNG
 ```
+
+`just screenshot` (`tools/screenshot.sh`) runs iris under sway's headless
+backend and captures it with grim, so the GUI can be checked without a
+display and without opening windows on the desktop. Use it to look at GUI
+changes before calling them done.
 
 The dev shell has `v4l2-ctl` and `lsusb` for looking at cameras.
 

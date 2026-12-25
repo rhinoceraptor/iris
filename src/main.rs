@@ -1,4 +1,5 @@
 mod cli;
+mod ui;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -8,11 +9,12 @@ use clap::{Parser, Subcommand};
 use cli::snapshot::parse_size;
 
 /// Webcam controls, framing and effects for Linux, with a virtual camera.
+/// Opens the window when run without a command.
 #[derive(Parser)]
 #[command(version)]
 struct Cli {
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 
 #[derive(Subcommand)]
@@ -81,7 +83,11 @@ enum Command {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    let result = match cli.command {
+    let Some(command) = cli.command else {
+        ui::run();
+        return ExitCode::SUCCESS;
+    };
+    let result = match command {
         Command::List => cli::list::list(),
         Command::Controls { camera } => cli::controls::controls(camera.as_deref()),
         Command::Get { camera, control } => cli::controls::get(&camera, &control),
