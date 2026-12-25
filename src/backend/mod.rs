@@ -18,6 +18,7 @@ use crate::device::uvc::Get;
 use crate::device::v4l2::VideoDevice;
 
 /// What we know about one vendor's cameras.
+#[derive(Debug)]
 pub struct Backend {
     pub name: &'static str,
     pub vendor_id: u16,
@@ -35,13 +36,19 @@ pub struct Backend {
 }
 
 /// A control in a vendor extension unit.
+#[derive(Debug)]
 pub struct VendorControl {
     /// The control's name on the command line and in profiles, in the same
     /// style as V4L2 control names.
     pub key: &'static str,
+    /// The control's name in the GUI, in sentence case.
+    pub label: &'static str,
     pub unit: Guid,
     pub selector: u8,
     pub value: ValueKind,
+    /// Another control of the same backend that must have a certain value for
+    /// this one to have any effect, such as manual exposure for ISO.
+    pub active_when: Option<ActiveWhen>,
     /// The product IDs and firmware versions this control has been checked
     /// on, by writing it and seeing the camera do what we expected.
     pub verified_on: &'static [Verified],
@@ -55,6 +62,7 @@ pub struct Verified {
     pub date: &'static str,
 }
 
+#[derive(Debug)]
 pub enum ValueKind {
     /// One byte, one of these values.
     Menu { items: &'static [MenuItem] },
@@ -64,12 +72,22 @@ pub enum ValueKind {
     I16 { minimum: i16, maximum: i16 },
 }
 
+/// A condition on another vendor control: its key, and the value it must
+/// have.
+#[derive(Debug)]
+pub struct ActiveWhen {
+    pub key: &'static str,
+    pub value: i64,
+}
+
+#[derive(Debug)]
 pub struct MenuItem {
     pub value: u8,
     pub label: &'static str,
 }
 
 /// A selector that must never be written, and why.
+#[derive(Debug)]
 pub struct Forbidden {
     pub unit: Guid,
     pub selector: u8,

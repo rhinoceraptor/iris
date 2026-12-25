@@ -2,5 +2,6 @@
 //! color and effects. See CLAUDE.md for the plan.
 
 pub mod backend;
+pub mod controls;
 pub mod device;
 pub mod probe;

@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use super::{Backend, Forbidden, MenuItem, ValueKind, VendorControl, Verified};
+use super::{ActiveWhen, Backend, Forbidden, MenuItem, ValueKind, VendorControl, Verified};
 use crate::device::descriptors::Guid;
 
 /// Unit 9 on every Link model we know of: most of the camera's settings.
@@ -43,9 +43,17 @@ const LINK_2C_PRO_FIRMWARE_2_00: &[Verified] = &[Verified {
     date: "2026-12-24",
 }];
 
+/// ISO and shutter only take effect in manual exposure (checked on the Link
+/// 2C Pro, firmware 2.00).
+const MANUAL_EXPOSURE: ActiveWhen = ActiveWhen {
+    key: "exposure_mode",
+    value: 1,
+};
+
 const CONTROLS: &[VendorControl] = &[
     VendorControl {
         key: "exposure_mode",
+        label: "Exposure mode",
         unit: UNIT_SETTINGS,
         selector: 30,
         value: ValueKind::Menu {
@@ -60,10 +68,12 @@ const CONTROLS: &[VendorControl] = &[
                 },
             ],
         },
+        active_when: None,
         verified_on: LINK_2C_PRO_FIRMWARE_2_00,
     },
     VendorControl {
         key: "iso",
+        label: "ISO",
         unit: UNIT_SETTINGS,
         selector: 25,
         // The range link2ctl found usable on a Link 2. The camera reports no
@@ -72,10 +82,12 @@ const CONTROLS: &[VendorControl] = &[
             minimum: 100,
             maximum: 6400,
         },
+        active_when: Some(MANUAL_EXPOSURE),
         verified_on: LINK_2C_PRO_FIRMWARE_2_00,
     },
     VendorControl {
         key: "shutter",
+        label: "Shutter speed (1/x s)",
         unit: UNIT_SETTINGS,
         selector: 29,
         // The denominator of the exposure time: 25 is 1/25 s. The range is
@@ -84,10 +96,12 @@ const CONTROLS: &[VendorControl] = &[
             minimum: 25,
             maximum: 8000,
         },
+        active_when: Some(MANUAL_EXPOSURE),
         verified_on: LINK_2C_PRO_FIRMWARE_2_00,
     },
     VendorControl {
         key: "exposure_compensation",
+        label: "Exposure compensation (1/100 EV)",
         unit: UNIT_SETTINGS,
         selector: 9,
         // In hundredths of an EV, -3 to +3 EV. The camera's own GET_MIN and
@@ -96,6 +110,7 @@ const CONTROLS: &[VendorControl] = &[
             minimum: -300,
             maximum: 300,
         },
+        active_when: None,
         verified_on: LINK_2C_PRO_FIRMWARE_2_00,
     },
 ];
