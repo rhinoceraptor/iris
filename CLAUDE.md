@@ -117,7 +117,7 @@ later move into a background service behind D-Bus without changing either.
 | `protocol` | Commands and events between the engine and its clients |
 | `ui/` | GTK4 and libadwaita, with relm4 |
 | `probe` | The read only probe of every extension unit selector, behind `iris probe` |
-| `cli` | `list`, `controls`, `get`, `set`, `watch`, `probe` (in `main.rs` for now) |
+| `cli/` | In the binary, not the library: one module per command (`list`, `controls` with `get` and `set`, `watch`, `snapshot`, `probe`); `main.rs` holds the argument definitions |
 
 ### The control model
 
