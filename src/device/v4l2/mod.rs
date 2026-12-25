@@ -1,8 +1,10 @@
 //! Video4Linux2 ioctls on a camera's `/dev/video*` node.
 
 mod controls;
+mod events;
 
 pub use controls::{Control, ControlKind, MenuItem};
+pub use events::ControlEvent;
 
 use std::ffi::CStr;
 use std::fs::{File, OpenOptions};
@@ -118,6 +120,10 @@ const fn ioc(direction: libc::c_ulong, kind: u8, number: u8, size: usize) -> lib
 
 pub(crate) const fn ior<T>(kind: u8, number: u8) -> libc::c_ulong {
     ioc(IOC_READ, kind, number, size_of::<T>())
+}
+
+pub(crate) const fn iow<T>(kind: u8, number: u8) -> libc::c_ulong {
+    ioc(IOC_WRITE, kind, number, size_of::<T>())
 }
 
 pub(crate) const fn iowr<T>(kind: u8, number: u8) -> libc::c_ulong {

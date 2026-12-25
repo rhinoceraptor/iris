@@ -107,7 +107,7 @@ later move into a background service behind D-Bus without changing either.
 | `protocol` | Commands and events between the engine and its clients |
 | `ui/` | GTK4 and libadwaita, with relm4 |
 | `probe` | The read only probe of every extension unit selector, behind `iris probe` |
-| `cli` | `list`, `controls`, `get`, `set`, `probe` (in `main.rs` for now) |
+| `cli` | `list`, `controls`, `get`, `set`, `watch`, `probe` (in `main.rs` for now) |
 
 ### The control model
 
@@ -281,7 +281,7 @@ Roughly in order, but pick what unblocks the most. Each stage ends usable.
       read VID, PID, serial and firmware.
 - [x] Parse UVC descriptors from sysfs, and find units by GUID.
 - [x] V4L2 controls: list, get, set.
-- [ ] V4L2 control change events.
+- [x] V4L2 control change events, and `iris watch`.
 - [x] `UVCIOC_CTRL_QUERY`, with the read only probe as `iris probe DEVICE`:
       every XU selector's `GET_INFO`, `GET_LEN` and current value.
 - [x] Probe the Link 2C Pro and the C920. Record the results in

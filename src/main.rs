@@ -1,4 +1,5 @@
 use std::process::ExitCode;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
@@ -42,6 +43,12 @@ enum Command {
         #[arg(required = true)]
         settings: Vec<String>,
     },
+    /// Print changes to a camera's standard controls as they happen, until
+    /// interrupted
+    Watch {
+        /// A device node such as /dev/video0, or a USB ID such as 2e1a:4c05
+        camera: String,
+    },
     /// Show what a camera's extension units say about each of their controls.
     /// Only reads from the camera
     Probe {
@@ -61,6 +68,7 @@ fn main() -> ExitCode {
         Command::Controls { camera } => controls(camera.as_deref()),
         Command::Get { camera, control } => get(&camera, &control),
         Command::Set { camera, settings } => set(&camera, &settings),
+        Command::Watch { camera } => watch(&camera),
         Command::Probe { camera, full } => probe(camera.as_deref(), full),
     };
     match result {
@@ -164,6 +172,47 @@ fn set(name: &str, settings: &[String]) -> Result<()> {
         println!("{key}: {}", show_value(&control, now));
     }
     Ok(())
+}
+
+fn watch(name: &str) -> Result<()> {
+    let camera = device::find_camera(name)?;
+    let device = open_capture_node(&camera)?;
+    let controls = device.controls()?;
+    for control in &controls {
+        device
+            .subscribe_control_events(control.id)
+            .with_context(|| format!("couldn't watch {} on {}", control.key(), camera.name()))?;
+    }
+    println!("Watching {}. Press Ctrl-C to stop.", camera.name());
+
+    loop {
+        device.wait_for_event(Duration::from_secs(60))?;
+        while let Some(event) = device.next_control_event()? {
+            let Some(control) = controls.iter().find(|control| control.id == event.id) else {
+                println!("control {:#x}: changed", event.id);
+                continue;
+            };
+            let mut changes = Vec::new();
+            if event.value_changed() {
+                changes.push(show_value(control, event.value));
+            }
+            if event.flags_changed() {
+                let state = if event.is_inactive() {
+                    "now inactive"
+                } else {
+                    "now active"
+                };
+                changes.push(state.to_string());
+            }
+            if event.range_changed() {
+                changes.push(format!(
+                    "range now {} to {} in steps of {}",
+                    event.minimum, event.maximum, event.step
+                ));
+            }
+            println!("{}: {}", control.key(), changes.join(", "));
+        }
+    }
 }
 
 fn open_capture_node(camera: &Camera) -> Result<VideoDevice> {
