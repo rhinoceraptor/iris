@@ -4,6 +4,7 @@ pub(crate) mod controls;
 pub(crate) mod list;
 pub(crate) mod probe;
 pub(crate) mod snapshot;
+pub(crate) mod virtual_camera;
 pub(crate) mod watch;
 
 use anyhow::{Result, bail};

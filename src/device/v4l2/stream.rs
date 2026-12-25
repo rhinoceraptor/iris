@@ -268,9 +268,9 @@ impl Drop for Mapping {
 
 const V4L2_BUF_TYPE_VIDEO_CAPTURE: u32 = 1;
 const V4L2_MEMORY_MMAP: u32 = 1;
-const V4L2_FIELD_ANY: u32 = 0;
+pub(super) const V4L2_FIELD_ANY: u32 = 0;
 
-const VIDIOC_S_FMT: libc::c_ulong = iowr::<v4l2_format>(b'V', 5);
+pub(super) const VIDIOC_S_FMT: libc::c_ulong = iowr::<v4l2_format>(b'V', 5);
 const VIDIOC_REQBUFS: libc::c_ulong = iowr::<v4l2_requestbuffers>(b'V', 8);
 const VIDIOC_QUERYBUF: libc::c_ulong = iowr::<v4l2_buffer>(b'V', 9);
 const VIDIOC_QBUF: libc::c_ulong = iowr::<v4l2_buffer>(b'V', 15);
@@ -280,16 +280,16 @@ const VIDIOC_STREAMOFF: libc::c_ulong = iow::<libc::c_int>(b'V', 19);
 
 #[repr(C)]
 #[allow(non_camel_case_types)]
-struct v4l2_format {
-    type_: u32,
-    fmt: FormatUnion,
+pub(super) struct v4l2_format {
+    pub(super) type_: u32,
+    pub(super) fmt: FormatUnion,
 }
 
 /// The format union in `struct v4l2_format`: 200 bytes, 8-byte aligned
 /// because some of its members hold pointers. We only use `pix`.
 #[repr(C, align(8))]
-union FormatUnion {
-    pix: v4l2_pix_format,
+pub(super) union FormatUnion {
+    pub(super) pix: v4l2_pix_format,
     // Never read: it's here to give the union the kernel's size.
     #[allow(dead_code)]
     raw: [u8; 200],
@@ -298,19 +298,19 @@ union FormatUnion {
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 #[allow(non_camel_case_types)]
-struct v4l2_pix_format {
-    width: u32,
-    height: u32,
-    pixelformat: u32,
-    field: u32,
-    bytesperline: u32,
-    sizeimage: u32,
-    colorspace: u32,
-    priv_: u32,
-    flags: u32,
-    ycbcr_enc: u32,
-    quantization: u32,
-    xfer_func: u32,
+pub(super) struct v4l2_pix_format {
+    pub(super) width: u32,
+    pub(super) height: u32,
+    pub(super) pixelformat: u32,
+    pub(super) field: u32,
+    pub(super) bytesperline: u32,
+    pub(super) sizeimage: u32,
+    pub(super) colorspace: u32,
+    pub(super) priv_: u32,
+    pub(super) flags: u32,
+    pub(super) ycbcr_enc: u32,
+    pub(super) quantization: u32,
+    pub(super) xfer_func: u32,
 }
 
 #[repr(C)]

@@ -2,10 +2,12 @@
 
 mod controls;
 mod events;
+mod output;
 mod stream;
 
 pub use controls::{Control, ControlKind, MenuItem};
 pub use events::ControlEvent;
+pub use output::{Output, find_loopback_devices};
 pub use stream::{Format, PixelFormat, Stream};
 
 use std::ffi::CStr;
@@ -44,6 +46,10 @@ impl Capability {
     pub fn is_metadata_capture(&self) -> bool {
         self.device_caps & V4L2_CAP_META_CAPTURE != 0
     }
+
+    pub fn is_video_output(&self) -> bool {
+        self.device_caps & V4L2_CAP_VIDEO_OUTPUT != 0
+    }
 }
 
 impl VideoDevice {
@@ -60,6 +66,13 @@ impl VideoDevice {
             file,
             path: path.to_owned(),
         })
+    }
+
+    /// Writes `data` to the node with `write(2)`, as v4l2loopback takes
+    /// frames from a producer.
+    pub(super) fn write(&self, data: &[u8]) -> io::Result<usize> {
+        use std::io::Write;
+        (&self.file).write(data)
     }
 
     pub fn path(&self) -> &Path {
@@ -133,6 +146,7 @@ pub(crate) const fn iowr<T>(kind: u8, number: u8) -> libc::c_ulong {
 }
 
 const V4L2_CAP_VIDEO_CAPTURE: u32 = 0x0000_0001;
+const V4L2_CAP_VIDEO_OUTPUT: u32 = 0x0000_0002;
 const V4L2_CAP_META_CAPTURE: u32 = 0x0080_0000;
 
 const VIDIOC_QUERYCAP: libc::c_ulong = ior::<v4l2_capability>(b'V', 0);

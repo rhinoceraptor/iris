@@ -99,6 +99,20 @@ Things that need a person in front of the camera, or a decision:
   led_mode=off --unverified` (the light should go out), `led_mode=blink`,
   and back to `led_mode=auto`. If it works, add a `Verified` entry for
   0x082d to it in `backend::logitech`.
+- `iris virtual` (MJPEG passthrough to v4l2loopback) is untested, because
+  v4l2loopback isn't loaded on this machine and loading it needs root. On
+  NixOS:
+
+  ```nix
+  boot.extraModulePackages = [ config.boot.kernelPackages.v4l2loopback ];
+  boot.kernelModules = [ "v4l2loopback" ];
+  boot.extraModprobeConfig = ''
+    options v4l2loopback devices=1 video_nr=10 card_label="iris" exclusive_caps=1
+  '';
+  ```
+
+  Then `iris virtual 2e1a:4c05` and open the "iris" camera in a browser or
+  `ffplay /dev/video10`.
 - Hotplug in the window is untested, because unplugging needs a person. With
   `iris` open on a camera: unplug it (the window should say it was
   unplugged), plug it back in (the preview should come back, with your
@@ -132,12 +146,12 @@ later move into a background service behind D-Bus without changing either.
 | `decode` | MJPEG and YUYV to frames. Pure Rust (zune-jpeg) first |
 | `pipeline/` | wgpu stages: crop, scale, colour, LUT, mirror, blur, compositing |
 | `vision/` | Pure Rust inference: segmentation, face detection, the framing controller |
-| `output/` | `v4l2loopback`, `pipewire`, and frames for the preview |
+| `output/` | `v4l2loopback` (`device::v4l2::Output` for now, used by `iris virtual`), `pipewire`, and frames for the preview |
 | `profiles` | Settings per camera as TOML in `$XDG_CONFIG_HOME/iris/cameras/`, named by serial number (or USB ID when the camera reports none, as the Link 2C Pro doesn't). A profile holds only the controls the user changed. The GUI applies it after the first frame, since Insta360 cameras ignore vendor writes until streaming |
 | `protocol` | Commands and events between the engine and its clients |
 | `ui/` | In the binary, not the library, so the library never links GTK: GTK4 and libadwaita, with relm4. `iris` with no command opens it |
 | `probe` | The read only probe of every extension unit selector, behind `iris probe` |
-| `cli/` | In the binary, not the library: one module per command (`list`, `controls` with `get` and `set`, `watch`, `snapshot`, `probe`); `main.rs` holds the argument definitions |
+| `cli/` | In the binary, not the library: one module per command (`list`, `controls` with `get` and `set`, `watch`, `snapshot`, `virtual_camera`, `probe`); `main.rs` holds the argument definitions |
 
 ### The control model
 
@@ -380,7 +394,9 @@ Roughly in order, but pick what unblocks the most. Each stage ends usable.
       on a thread (`ui::preview`); the panel is `ui::controls`.
 
 ### 4. Virtual camera and pipeline
-- [ ] v4l2loopback output, passthrough first.
+- [ ] v4l2loopback output, passthrough first. `device::v4l2::Output` and
+      `iris virtual` pass MJPEG through; untested until v4l2loopback is
+      loaded (see "Waiting for Jack"). Then a switch for it in the window.
 - [ ] wgpu pipeline: crop and digital zoom, colour adjustments, `.cube`
       LUTs, mirror, vertical 9:16.
 - [ ] PipeWire camera output.
