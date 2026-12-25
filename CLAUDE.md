@@ -132,8 +132,9 @@ Things that need a person in front of the camera, or a decision:
   look for the bit that changes; then write only that bit back and forth.
   Until then iris offers mirror in software.
 - Decision: the segmentation model for background blur. The candidate is
-  MediaPipe's selfie segmentation (Apache-2.0, 256×256, about 250 KB),
-  run with tract. Ship the weights in the repository and package (simple,
+  MediaPipe's selfie segmentation (Apache-2.0, 256×256 input, small),
+  run with tract; it's published as TFLite, so it may need converting to
+  ONNX first, which needs checking. Ship the weights in the repository and package (simple,
   works offline), or download them on first use?
 
 ## Architecture
