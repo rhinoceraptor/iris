@@ -6,14 +6,17 @@
 //! read back.
 //!
 //! A colour lookup table (`lut`), set with `Pipeline::set_lut`, is applied
-//! last.
+//! last. Background blur needs a person mask, set with `Pipeline::set_mask`,
+//! and three more passes first (`blur`).
 
+mod blur;
 pub mod lut;
 
 use anyhow::{Context, Result, bail};
 use wgpu::util::DeviceExt;
 
 use crate::decode::Frame;
+use crate::vision::segmentation::{self, Mask};
 use lut::Lut;
 
 /// What the pipeline does to each frame. The default changes nothing.
@@ -37,6 +40,9 @@ pub struct Settings {
     /// pipeline doesn't read this: whoever drives it loads the file and
     /// passes it to `Pipeline::set_lut`.
     pub lut: u32,
+    /// How strongly to blur everything but people, from 0.0 (not at all)
+    /// to 1.0. Needs a mask from `Pipeline::set_mask`.
+    pub background_blur: f32,
 }
 
 /// The shape of the output.
@@ -60,6 +66,7 @@ impl Default for Settings {
             contrast: 1.0,
             saturation: 1.0,
             lut: 0,
+            background_blur: 0.0,
         }
     }
 }
@@ -108,6 +115,7 @@ struct Params {
     use_lut: f32,
     lut_scale: f32,
     lut_offset: f32,
+    use_mask: f32,
 }
 
 impl Params {
@@ -124,8 +132,7 @@ impl Params {
             self.use_lut,
             self.lut_scale,
             self.lut_offset,
-            // The shader's padding, since uniform blocks come in 16 bytes.
-            0.0,
+            self.use_mask,
         ];
         let mut bytes = [0; 48];
         let (chunks, _) = bytes.as_chunks_mut::<4>();
@@ -145,6 +152,9 @@ struct Targets {
     output: wgpu::Texture,
     readback: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
+    blur: blur::BlurTargets,
+    /// The mask and the blurred copy, for the main pass.
+    mask_group: wgpu::BindGroup,
     /// Bytes per row in `readback`, padded as wgpu requires.
     padded_row: u32,
 }
@@ -161,6 +171,11 @@ pub struct Pipeline {
     lut_bind_group: wgpu::BindGroup,
     /// The size of the table set with `set_lut`, or `None` for none.
     lut_size: Option<usize>,
+    blur: blur::Blur,
+    mask_layout: wgpu::BindGroupLayout,
+    mask_texture: wgpu::Texture,
+    /// Whether `set_mask` has given a mask.
+    has_mask: bool,
     /// The adapter's name, such as "NVIDIA GeForce RTX 4070 SUPER".
     pub adapter_name: String,
 }
@@ -231,9 +246,27 @@ impl Pipeline {
                 count: None,
             }],
         });
+        let texture_entry = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let mask_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("iris pipeline mask"),
+            entries: &[texture_entry(0), texture_entry(1)],
+        });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("iris pipeline"),
-            bind_group_layouts: &[Some(&bind_group_layout), Some(&lut_layout)],
+            bind_group_layouts: &[
+                Some(&bind_group_layout),
+                Some(&lut_layout),
+                Some(&mask_layout),
+            ],
             ..Default::default()
         });
         let render_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -271,6 +304,23 @@ impl Pipeline {
         // A placeholder until a LUT is set, since the bind group needs a
         // texture.
         let lut_bind_group = make_lut_bind_group(&device, &queue, &lut_layout, &Lut::identity(2));
+        let mask_size = segmentation::SIZE as u32;
+        let mask_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("iris pipeline mask"),
+            size: wgpu::Extent3d {
+                width: mask_size,
+                height: mask_size,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let blur = blur::Blur::new(&device);
         Ok(Pipeline {
             device,
             queue,
@@ -282,6 +332,10 @@ impl Pipeline {
             lut_layout,
             lut_bind_group,
             lut_size: None,
+            blur,
+            mask_layout,
+            mask_texture,
+            has_mask: false,
             adapter_name,
         })
     }
@@ -293,6 +347,25 @@ impl Pipeline {
                 make_lut_bind_group(&self.device, &self.queue, &self.lut_layout, lut);
         }
         self.lut_size = lut.map(|lut| lut.size);
+    }
+
+    /// Sets the person mask that background blur keeps sharp, or none, which
+    /// turns background blur off.
+    pub fn set_mask(&mut self, mask: Option<&Mask>) {
+        if let Some(mask) = mask {
+            let size = segmentation::SIZE as u32;
+            self.queue.write_texture(
+                self.mask_texture.as_image_copy(),
+                &mask.values,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(size),
+                    rows_per_image: Some(size),
+                },
+                self.mask_texture.size(),
+            );
+        }
+        self.has_mask = mask.is_some();
     }
 
     /// Runs one frame through the pipeline, into `output`.
@@ -332,6 +405,7 @@ impl Pipeline {
             },
             targets.input.size(),
         );
+        let use_mask = self.has_mask && settings.background_blur > 0.0;
         let (origin, size) = settings.view(input.width, input.height);
         let params = Params {
             origin,
@@ -346,10 +420,19 @@ impl Pipeline {
                 .lut_size
                 .map_or(1.0, |size| (size - 1) as f32 / size as f32),
             lut_offset: self.lut_size.map_or(0.0, |size| 0.5 / size as f32),
+            use_mask: if use_mask { 1.0 } else { 0.0 },
         };
         self.queue.write_buffer(&self.params, 0, &params.as_bytes());
 
         let mut encoder = self.device.create_command_encoder(&Default::default());
+        if use_mask {
+            self.blur.encode(
+                &self.queue,
+                &mut encoder,
+                &targets.blur,
+                settings.background_blur,
+            );
+        }
         {
             let view = targets.output.create_view(&Default::default());
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -368,6 +451,7 @@ impl Pipeline {
             pass.set_pipeline(&self.render_pipeline);
             pass.set_bind_group(0, &targets.bind_group, &[]);
             pass.set_bind_group(1, &self.lut_bind_group, &[]);
+            pass.set_bind_group(2, &targets.mask_group, &[]);
             pass.draw(0..3, 0..1);
         }
         encoder.copy_texture_to_buffer(
@@ -469,6 +553,25 @@ impl Pipeline {
                 },
             ],
         });
+        let blur = self
+            .blur
+            .make_targets(&self.device, &self.sampler, &input, input_size);
+        let mask_view = self.mask_texture.create_view(&Default::default());
+        let blurred_view = blur.output().create_view(&Default::default());
+        let mask_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("iris pipeline mask"),
+            layout: &self.mask_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&mask_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&blurred_view),
+                },
+            ],
+        });
         Targets {
             input_size,
             output_size,
@@ -476,6 +579,8 @@ impl Pipeline {
             output,
             readback,
             bind_group,
+            blur,
+            mask_group,
             padded_row,
         }
     }

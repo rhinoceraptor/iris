@@ -2,6 +2,7 @@
 //! lavapipe, and skip when there's none (as in the Nix build sandbox).
 
 use super::*;
+use crate::vision::segmentation::{self, Mask};
 
 const RED: [u8; 4] = [255, 0, 0, 255];
 const GREEN: [u8; 4] = [0, 255, 0, 255];
@@ -198,4 +199,70 @@ fn a_lut_maps_colours() {
     pipeline.set_lut(None);
     let output = run(&mut pipeline, Settings::default());
     assert_eq!(pixel(&output, 8, 8), RED);
+}
+
+fn mask_of(value: u8) -> Mask {
+    Mask {
+        values: vec![value; segmentation::SIZE * segmentation::SIZE],
+    }
+}
+
+fn blurred(pipeline: &mut Pipeline, mask: u8, strength: f32) -> Frame {
+    pipeline.set_mask(Some(&mask_of(mask)));
+    run(
+        pipeline,
+        Settings {
+            background_blur: strength,
+            ..Default::default()
+        },
+    )
+}
+
+#[test]
+fn background_blur_keeps_people_sharp() {
+    let Some(mut pipeline) = pipeline() else {
+        return;
+    };
+    let output = blurred(&mut pipeline, 255, 1.0);
+    assert_eq!(pixel(&output, 31, 8), RED);
+    assert_eq!(pixel(&output, 32, 8), GREEN);
+}
+
+#[test]
+fn background_blur_softens_the_background() {
+    let Some(mut pipeline) = pipeline() else {
+        return;
+    };
+    let output = blurred(&mut pipeline, 0, 1.0);
+    // Either side of the edge between red and green is now a mix of both.
+    let [red, green, _, _] = pixel(&output, 31, 8);
+    assert!(red < 230 && green > 25, "{red} {green}");
+    let [red, green, _, _] = pixel(&output, 32, 8);
+    assert!(red > 25 && green < 230, "{red} {green}");
+}
+
+#[test]
+fn background_blur_at_zero_changes_nothing() {
+    let Some(mut pipeline) = pipeline() else {
+        return;
+    };
+    let output = blurred(&mut pipeline, 0, 0.0);
+    assert_eq!(pixel(&output, 31, 8), RED);
+}
+
+#[test]
+fn background_blur_needs_a_mask() {
+    let Some(mut pipeline) = pipeline() else {
+        return;
+    };
+    pipeline.set_mask(Some(&mask_of(0)));
+    pipeline.set_mask(None);
+    let output = run(
+        &mut pipeline,
+        Settings {
+            background_blur: 1.0,
+            ..Default::default()
+        },
+    );
+    assert_eq!(pixel(&output, 31, 8), RED);
 }
