@@ -1,5 +1,4 @@
-//! The GTK window: a list of cameras on the left, and the chosen camera's
-//! preview and controls on the right.
+//! The GTK window: a camera menu above the preview and controls.
 
 mod controls;
 mod preview;
@@ -119,55 +118,60 @@ impl SimpleComponent for App {
 
     view! {
         adw::ApplicationWindow {
-            set_title: Some("iris"),
+            #[watch]
+            set_title: Some(model.selected_camera().map(Camera::name).unwrap_or("iris")),
             set_default_size: (1100, 700),
 
-            adw::NavigationSplitView {
-                #[wrap(Some)]
-                set_sidebar = &adw::NavigationPage {
-                    set_title: "Cameras",
+            adw::ToolbarView {
+                add_top_bar = &adw::HeaderBar {
+                    pack_start = &gtk::MenuButton {
+                        set_icon_name: "open-menu-symbolic",
+                        set_tooltip_text: Some("Select camera"),
+                        #[watch]
+                        set_sensitive: !model.cameras.is_empty(),
 
-                    adw::ToolbarView {
-                        add_top_bar = &adw::HeaderBar {},
+                        #[wrap(Some)]
+                        set_popover = &gtk::Popover {
+                            gtk::ScrolledWindow {
+                                set_hscrollbar_policy: gtk::PolicyType::Never,
+                                set_width_request: 300,
+                                set_max_content_height: 360,
+                                set_propagate_natural_height: true,
 
-                        #[local_ref]
-                        camera_list -> gtk::ListBox {
-                            add_css_class: "navigation-sidebar",
-                            connect_row_activated[sender] => move |_, row| {
-                                sender.input(Message::Select(row.index() as usize));
-                            },
-                        },
-                    },
-                },
-
-                #[wrap(Some)]
-                set_content = &adw::NavigationPage {
-                    #[watch]
-                    set_title: model.selected_camera().map(Camera::name).unwrap_or("iris"),
-
-                    adw::ToolbarView {
-                        add_top_bar = &adw::HeaderBar {
-                            pack_end = &gtk::Box {
-                                set_spacing: 6,
-                                set_tooltip_text: Some("Offer this camera to other apps as a PipeWire camera named \"iris\""),
-                                gtk::Label {
-                                    set_label: "Virtual camera",
-                                },
-                                gtk::Switch {
-                                    set_valign: gtk::Align::Center,
-                                    #[watch]
-                                    set_active: model.virtual_camera,
-                                    connect_state_set[sender] => move |_, on| {
-                                        sender.input(Message::VirtualCamera(on));
-                                        glib::Propagation::Proceed
+                                #[local_ref]
+                                camera_list -> gtk::ListBox {
+                                    add_css_class: "navigation-sidebar",
+                                    connect_row_activated[sender] => move |list, row| {
+                                        if let Some(menu) = list.ancestor(gtk::Popover::static_type()) {
+                                            menu.downcast::<gtk::Popover>().unwrap().popdown();
+                                        }
+                                        sender.input(Message::Select(row.index() as usize));
                                     },
                                 },
                             },
                         },
+                    },
 
-                        #[local_ref]
-                        toasts -> adw::ToastOverlay {
-                        gtk::Box {
+                    pack_end = &gtk::Box {
+                        set_spacing: 6,
+                        set_tooltip_text: Some("Offer this camera to other apps as a PipeWire camera named \"iris\""),
+                        gtk::Label {
+                            set_label: "Virtual camera",
+                        },
+                        gtk::Switch {
+                            set_valign: gtk::Align::Center,
+                            #[watch]
+                            set_active: model.virtual_camera,
+                            connect_state_set[sender] => move |_, on| {
+                                sender.input(Message::VirtualCamera(on));
+                                glib::Propagation::Proceed
+                            },
+                        },
+                    },
+                },
+                #[local_ref]
+                toasts -> adw::ToastOverlay {
+                    gtk::Box {
                         gtk::Stack {
                             set_hexpand: true,
 
@@ -203,8 +207,6 @@ impl SimpleComponent for App {
                             set_width_request: 440,
                             #[watch]
                             set_visible: model.session.is_some(),
-                        },
-                        },
                         },
                     },
                 },
@@ -530,7 +532,7 @@ impl App {
         self.fill_camera_list();
     }
 
-    /// Fills the sidebar from `cameras`, and selects the chosen camera's row.
+    /// Fills the camera menu from `cameras`, and selects the chosen camera's row.
     fn fill_camera_list(&self) {
         while let Some(row) = self.camera_list.row_at_index(0) {
             self.camera_list.remove(&row);
