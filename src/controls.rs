@@ -60,12 +60,13 @@ pub enum SoftwareControl {
     Brightness,
     Contrast,
     Saturation,
+    BackgroundBlur,
     /// A colour lookup table from the user's LUT directory.
     Lut,
 }
 
 impl SoftwareControl {
-    const ALL: [SoftwareControl; 8] = [
+    const ALL: [SoftwareControl; 9] = [
         SoftwareControl::Zoom,
         SoftwareControl::Pan,
         SoftwareControl::Tilt,
@@ -74,6 +75,7 @@ impl SoftwareControl {
         SoftwareControl::Brightness,
         SoftwareControl::Contrast,
         SoftwareControl::Saturation,
+        SoftwareControl::BackgroundBlur,
     ];
 
     fn control(self) -> CameraControl {
@@ -131,6 +133,12 @@ impl SoftwareControl {
                 Group::Image,
                 percent(0, 200),
             ),
+            SoftwareControl::BackgroundBlur => (
+                "iris_background_blur",
+                "Background blur (%, by iris)",
+                Group::Effects,
+                percent(0, 100),
+            ),
             // Not in `ALL`, since its items depend on the user's files.
             SoftwareControl::Lut => panic!("the colour filter control comes from lut_control()"),
         };
@@ -182,6 +190,7 @@ impl SoftwareControl {
             SoftwareControl::Brightness => percent(settings.brightness),
             SoftwareControl::Contrast => percent(settings.contrast),
             SoftwareControl::Saturation => percent(settings.saturation),
+            SoftwareControl::BackgroundBlur => percent(settings.background_blur),
             SoftwareControl::Lut => i64::from(settings.lut),
         }
     }
@@ -204,6 +213,7 @@ impl SoftwareControl {
             SoftwareControl::Brightness => settings.brightness = fraction.clamp(-1.0, 1.0),
             SoftwareControl::Contrast => settings.contrast = fraction.clamp(0.0, 2.0),
             SoftwareControl::Saturation => settings.saturation = fraction.clamp(0.0, 2.0),
+            SoftwareControl::BackgroundBlur => settings.background_blur = fraction.clamp(0.0, 1.0),
             // An ID that isn't a u32 can't name a LUT file, so it means none.
             SoftwareControl::Lut => settings.lut = u32::try_from(value).unwrap_or(0),
         }
@@ -242,6 +252,7 @@ pub enum Group {
     Focus,
     Framing,
     AiFraming,
+    Effects,
     Audio,
     Other,
 }
@@ -255,6 +266,7 @@ impl Group {
             Group::Focus => "Focus",
             Group::Framing => "Framing",
             Group::AiFraming => "AI framing",
+            Group::Effects => "Effects",
             Group::Audio => "Audio",
             Group::Other => "Other",
         }
@@ -276,6 +288,8 @@ impl Group {
             _ if key.starts_with("pan") || key.starts_with("tilt") || key.starts_with("zoom") => {
                 Group::Framing
             }
+            "hdr" => Group::Exposure,
+            "mirror" | "flip" | "horizontal_flip" | "vertical_flip" => Group::Framing,
             "gestures" => Group::AiFraming,
             "noise_reduction" => Group::Audio,
             _ => Group::Other,

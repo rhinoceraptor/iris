@@ -103,6 +103,8 @@ enum Message {
     PipelineFailed(String),
     /// The chosen colour filter couldn't be loaded.
     LutFailed(String),
+    /// Person segmentation couldn't start, so background blur is off.
+    SegmentationFailed(String),
     /// A video device was plugged in or unplugged.
     DevicesChanged,
     /// Time to list the cameras again; the number counts attempts.
@@ -323,6 +325,9 @@ impl SimpleComponent for App {
             Message::LutFailed(error) => {
                 self.toast(&format!("The colour filter couldn't be loaded: {error}"));
             }
+            Message::SegmentationFailed(error) => {
+                self.toast(&format!("Background blur couldn't start: {error}"));
+            }
             Message::DevicesChanged => {
                 // A camera's nodes each send their own events; list the
                 // cameras once they've settled.
@@ -412,6 +417,7 @@ impl App {
                     }
                     preview::Event::PipelineFailed(error) => Message::PipelineFailed(error),
                     preview::Event::LutFailed(error) => Message::LutFailed(error),
+                    preview::Event::SegmentationFailed(error) => Message::SegmentationFailed(error),
                     preview::Event::Failed(error) => Message::PreviewFailed(error),
                 };
                 input.emit(message);

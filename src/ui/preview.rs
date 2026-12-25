@@ -16,6 +16,7 @@ use iris::decode::{self, Frame};
 use iris::device::v4l2::{PixelFormat, Stream, VideoDevice};
 use iris::output::pipewire::PipewireCamera;
 use iris::pipeline::{Pipeline, Settings, lut};
+use iris::vision::segmentation;
 
 /// The frame size to stream at. The camera picks the nearest it has.
 const WIDTH: u32 = 1920;
@@ -70,6 +71,9 @@ pub enum Event {
     /// The chosen LUT file couldn't be loaded, with the reason. Frames go on
     /// without it.
     LutFailed(String),
+    /// Person segmentation couldn't start or run, with the reason. Frames go
+    /// on without background blur.
+    SegmentationFailed(String),
     /// Streaming stopped, with the reason.
     Failed(String),
 }
@@ -140,6 +144,12 @@ fn stream_frames(
     let mut pipeline: Option<Option<Pipeline>> = None;
     // The LUT file ID last given to the pipeline, whether or not it loaded.
     let mut loaded_lut = 0;
+    // Started when background blur is turned on, and stopped when it's
+    // turned off.
+    let mut segmentation: Option<segmentation::Worker> = None;
+    // Set when segmentation failed, so we don't restart it on every frame.
+    // Cleared when background blur is turned off.
+    let mut segmentation_failed = false;
     let mut yuyv = Vec::new();
     let mut virtual_camera: Option<PipewireCamera> = None;
     // Set when starting the virtual camera failed, so we don't retry on every
@@ -187,6 +197,27 @@ fn stream_frames(
                             notify(Event::LutFailed(format!("{error:#}")));
                         }
                     }
+                }
+                if settings.background_blur > 0.0 && !segmentation_failed {
+                    let worker = segmentation.get_or_insert_with(segmentation::Worker::start);
+                    if let Some(error) = worker.take_failure() {
+                        segmentation = None;
+                        segmentation_failed = true;
+                        pipeline.set_mask(None);
+                        notify(Event::SegmentationFailed(error));
+                    } else {
+                        if worker.wants_frame() {
+                            worker.give_frame(decoded.clone());
+                        }
+                        if let Some(mask) = worker.take_mask() {
+                            pipeline.set_mask(Some(&mask));
+                        }
+                    }
+                } else if settings.background_blur == 0.0 {
+                    if segmentation.take().is_some() {
+                        pipeline.set_mask(None);
+                    }
+                    segmentation_failed = false;
                 }
                 match pipeline.process(&decoded, &settings, &mut processed) {
                     Ok(()) => frame = &processed,

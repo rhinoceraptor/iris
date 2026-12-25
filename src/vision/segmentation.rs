@@ -4,6 +4,9 @@
 //! picture scaled to -1 to 1, and gives background and person scores for
 //! each pixel.
 
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::{self, JoinHandle};
+
 use anyhow::{Context, Result, ensure};
 use tract_onnx::prelude::*;
 
@@ -64,6 +67,112 @@ impl Segmenter {
             }
         }
         Ok(Mask { values })
+    }
+}
+
+/// Runs a `Segmenter` on its own thread, since one run takes longer than a
+/// frame lasts at 30 fps. It segments one frame at a time and keeps the
+/// newest mask until it's taken.
+pub struct Worker {
+    shared: Arc<WorkerShared>,
+    thread: Option<JoinHandle<()>>,
+}
+
+struct WorkerShared {
+    state: Mutex<WorkerState>,
+    wake: Condvar,
+}
+
+#[derive(Default)]
+struct WorkerState {
+    stop: bool,
+    /// The frame waiting to be segmented.
+    frame: Option<Frame>,
+    /// Set while a frame is being segmented.
+    busy: bool,
+    /// The newest mask, until `take_mask` takes it.
+    mask: Option<Mask>,
+    /// Why the model couldn't load or run. The thread ends when it's set.
+    failure: Option<String>,
+}
+
+impl Worker {
+    /// Starts the thread, which first loads the model.
+    pub fn start() -> Worker {
+        let shared = Arc::new(WorkerShared {
+            state: Mutex::new(WorkerState::default()),
+            wake: Condvar::new(),
+        });
+        let thread = {
+            let shared = shared.clone();
+            thread::spawn(move || {
+                if let Err(error) = run_worker(&shared) {
+                    shared.state.lock().unwrap().failure = Some(format!("{error:#}"));
+                }
+            })
+        };
+        Worker {
+            shared,
+            thread: Some(thread),
+        }
+    }
+
+    /// Returns whether the thread is idle, so a frame given now would be
+    /// segmented at once. Copying a frame isn't free, so check first.
+    pub fn wants_frame(&self) -> bool {
+        // unwrap(): the lock is only poisoned if the thread panicked while
+        // holding it, which would be a bug.
+        let state = self.shared.state.lock().unwrap();
+        !state.busy && state.frame.is_none() && state.failure.is_none()
+    }
+
+    /// Gives the thread a frame to segment, replacing any still waiting.
+    pub fn give_frame(&self, frame: Frame) {
+        self.shared.state.lock().unwrap().frame = Some(frame);
+        self.shared.wake.notify_one();
+    }
+
+    /// Takes the newest mask, if there's been one since the last call.
+    pub fn take_mask(&self) -> Option<Mask> {
+        self.shared.state.lock().unwrap().mask.take()
+    }
+
+    /// Takes the reason the thread stopped, if it has.
+    pub fn take_failure(&self) -> Option<String> {
+        self.shared.state.lock().unwrap().failure.take()
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.shared.state.lock().unwrap().stop = true;
+        self.shared.wake.notify_one();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn run_worker(shared: &WorkerShared) -> Result<()> {
+    let segmenter = Segmenter::load()?;
+    loop {
+        let frame = {
+            let mut state = shared.state.lock().unwrap();
+            loop {
+                if state.stop {
+                    return Ok(());
+                }
+                if let Some(frame) = state.frame.take() {
+                    state.busy = true;
+                    break frame;
+                }
+                state = shared.wake.wait(state).unwrap();
+            }
+        };
+        let mask = segmenter.segment(&frame)?;
+        let mut state = shared.state.lock().unwrap();
+        state.busy = false;
+        state.mask = Some(mask);
     }
 }
 

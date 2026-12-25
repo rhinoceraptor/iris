@@ -456,7 +456,11 @@ Roughly in order, but pick what unblocks the most. Each stage ends usable.
       overlays, chroma key, filters.
 
 ### 7. Vision
-- [ ] Person segmentation: background blur and replacement.
+- [ ] Person segmentation: background blur and replacement. Blur works
+      (`vision::segmentation::Worker` on its own thread, the pipeline's
+      blur passes, the "Background blur" control), checked in the window
+      on the Link 2C Pro. At full strength the blur shows faint banding
+      from sample spacing; replacement is still to do.
 - [ ] Face detection and a software framing controller (smooth digital pan
       and zoom) for cameras without AI framing.
 
