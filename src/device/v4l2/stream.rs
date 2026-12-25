@@ -154,8 +154,9 @@ impl<'a> Stream<'a> {
     }
 
     /// Waits for the next frame, for at most `timeout`, and returns a copy of
-    /// it.
-    pub fn next_frame(&mut self, timeout: Duration) -> Result<Vec<u8>> {
+    /// it. Returns `None` if no frame came in time: cameras can take a few
+    /// seconds to send their first one.
+    pub fn next_frame(&mut self, timeout: Duration) -> Result<Option<Vec<u8>>> {
         let path = self.device.path().display();
         let mut pollfd = libc::pollfd {
             fd: self.device.as_fd().as_raw_fd(),
@@ -170,7 +171,7 @@ impl<'a> Stream<'a> {
                 break;
             }
             if ready == 0 {
-                bail!("{path} sent no frame within {timeout:?}");
+                return Ok(None);
             }
             let error = io::Error::last_os_error();
             if error.kind() != io::ErrorKind::Interrupted {
@@ -193,7 +194,7 @@ impl<'a> Stream<'a> {
         let frame = mapping.bytes()[..used].to_vec();
         self.queue(buffer.index)
             .with_context(|| format!("couldn't give buffer {} back to {path}", buffer.index))?;
-        Ok(frame)
+        Ok(Some(frame))
     }
 
     fn queue(&self, index: u32) -> io::Result<()> {

@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 
 use iris::device;
 use iris::device::v4l2::{PixelFormat, Stream};
@@ -19,10 +19,15 @@ pub(crate) fn snapshot(
     let mut stream = Stream::start(&device, PixelFormat::MJPEG, width, height)?;
     let format = stream.format();
     let timeout = Duration::from_secs(5);
-    for _ in 0..skip {
-        stream.next_frame(timeout)?;
+    let mut frame = None;
+    for _ in 0..=skip {
+        frame = stream.next_frame(timeout)?;
+        if frame.is_none() {
+            bail!("{} sent no frame within {timeout:?}", camera.name());
+        }
     }
-    let frame = stream.next_frame(timeout)?;
+    // unwrap(): the loop runs at least once, and bails if it gets no frame.
+    let frame = frame.unwrap();
     std::fs::write(file, &frame).with_context(|| format!("couldn't write {}", file.display()))?;
     println!(
         "Saved a {}x{} frame from {} to {}",

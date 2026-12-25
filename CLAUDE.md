@@ -345,7 +345,8 @@ Roughly in order, but pick what unblocks the most. Each stage ends usable.
       `iris snapshot`.
 - [ ] MJPEG and YUYV decoding; measure 4K MJPEG.
 - [ ] GTK4 window: camera list, preview, control panels built from the
-      control model.
+      control model. The camera list and a 720p MJPEG preview (decoded by
+      GTK's image loader on a thread, in `ui::preview`) are done.
 
 ### 4. Virtual camera and pipeline
 - [ ] v4l2loopback output, passthrough first.

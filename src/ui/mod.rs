@@ -1,10 +1,18 @@
 //! The GTK window: a list of cameras on the left, and the chosen camera's
 //! preview and controls on the right.
 
-use relm4::adw::prelude::*;
-use relm4::{ComponentParts, ComponentSender, RelmApp, SimpleComponent, adw, gtk};
+mod preview;
 
+use std::sync::Arc;
+
+use relm4::adw::prelude::*;
+use relm4::gtk::gdk;
+use relm4::{ComponentParts, ComponentSender, RelmApp, RelmWidgetExt, SimpleComponent, adw, gtk};
+
+use iris::device::v4l2::VideoDevice;
 use iris::device::{self, Camera};
+
+use preview::Preview;
 
 pub const APP_ID: &str = "io.github.rhinoceraptor.Iris";
 
@@ -20,11 +28,19 @@ struct App {
     selected: Option<usize>,
     /// Set when listing the cameras failed, to show in place of the list.
     error: Option<String>,
+    /// The selected camera's preview, while it's streaming.
+    preview: Option<Preview>,
+    /// The newest frame shown.
+    frame: Option<gdk::Texture>,
+    /// Why the selected camera can't be shown, if it can't.
+    preview_error: Option<String>,
 }
 
 #[derive(Debug)]
 enum Message {
     Select(usize),
+    FrameReady,
+    PreviewFailed(String),
 }
 
 #[relm4::component]
@@ -64,13 +80,25 @@ impl SimpleComponent for App {
                     adw::ToolbarView {
                         add_top_bar = &adw::HeaderBar {},
 
-                        adw::StatusPage {
+                        gtk::Stack {
                             #[watch]
-                            set_title: &model.status_title(),
-                            #[watch]
-                            set_description: model.status_description().as_deref(),
-                            set_icon_name: Some("camera-web-symbolic"),
-                            set_vexpand: true,
+                            set_visible_child_name: if model.frame.is_some() { "preview" } else { "status" },
+
+                            add_named[Some("status")] = &adw::StatusPage {
+                                #[watch]
+                                set_title: &model.status_title(),
+                                #[watch]
+                                set_description: model.status_description().as_deref(),
+                                set_icon_name: Some("camera-web-symbolic"),
+                                set_vexpand: true,
+                            },
+
+                            add_named[Some("preview")] = &gtk::Picture {
+                                #[watch]
+                                set_paintable: model.frame.as_ref(),
+                                set_content_fit: gtk::ContentFit::Contain,
+                                set_margin_all: 12,
+                            },
                         },
                     },
                 },
@@ -89,11 +117,17 @@ impl SimpleComponent for App {
         };
         // Start on the first camera, as there's nothing else to show.
         let selected = if cameras.is_empty() { None } else { Some(0) };
-        let model = App {
+        let mut model = App {
             cameras,
-            selected,
+            selected: None,
             error,
+            preview: None,
+            frame: None,
+            preview_error: None,
         };
+        if let Some(index) = selected {
+            model.select(index, &sender);
+        }
         let widgets = view_output!();
 
         for camera in &model.cameras {
@@ -112,18 +146,57 @@ impl SimpleComponent for App {
         ComponentParts { model, widgets }
     }
 
-    fn update(&mut self, message: Self::Input, _sender: ComponentSender<Self>) {
+    fn update(&mut self, message: Self::Input, sender: ComponentSender<Self>) {
         match message {
-            Message::Select(index) => {
-                if index < self.cameras.len() {
-                    self.selected = Some(index);
+            Message::Select(index) => self.select(index, &sender),
+            Message::FrameReady => {
+                if let Some(frame) = self.preview.as_ref().and_then(Preview::take_frame) {
+                    self.frame = Some(frame);
                 }
+            }
+            Message::PreviewFailed(error) => {
+                self.preview = None;
+                self.frame = None;
+                self.preview_error = Some(error);
             }
         }
     }
 }
 
 impl App {
+    /// Switches to another camera: stops the old preview, and starts one for
+    /// the new camera.
+    fn select(&mut self, index: usize, sender: &ComponentSender<Self>) {
+        let Some(camera) = self.cameras.get(index) else {
+            return;
+        };
+        self.selected = Some(index);
+        // Stop the old stream before opening the new one.
+        self.preview = None;
+        self.frame = None;
+        self.preview_error = None;
+
+        let Some(node) = camera.capture_node() else {
+            self.preview_error = Some(format!("{} has no video capture node", camera.name()));
+            return;
+        };
+        let device = match VideoDevice::open(&node.path) {
+            Ok(device) => Arc::new(device),
+            Err(error) => {
+                self.preview_error = Some(format!("{error:#}"));
+                return;
+            }
+        };
+        let input = sender.input_sender().clone();
+        self.preview = Some(Preview::start(device, move |event| {
+            let message = match event {
+                preview::Event::FrameReady => Message::FrameReady,
+                preview::Event::Failed(error) => Message::PreviewFailed(error),
+            };
+            input.emit(message);
+        }));
+    }
+
     fn selected_camera(&self) -> Option<&Camera> {
         self.selected.and_then(|index| self.cameras.get(index))
     }
@@ -145,9 +218,12 @@ impl App {
         if let Some(error) = &self.error {
             return Some(error.clone());
         }
+        if let Some(error) = &self.preview_error {
+            return Some(format!("The preview stopped: {error}"));
+        }
         let camera = self.selected_camera()?;
         Some(format!(
-            "{}, firmware {}. The preview and controls will go here.",
+            "{}, firmware {}. Starting the preview…",
             camera.usb.id,
             camera.usb.firmware_version()
         ))
