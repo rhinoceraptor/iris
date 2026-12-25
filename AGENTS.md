@@ -113,12 +113,11 @@ Things that need a person in front of the camera, or a decision:
 
   Then `iris virtual 2e1a:4c05` and open the "iris" camera in a browser or
   `ffplay /dev/video10`.
-- Does the PipeWire camera show up in your browsers? Run `iris virtual
-  2e1a:4c05 --pipewire --size 1280x720`, then pick "iris: Insta360 Link 2C
-  Pro" in a video call in Firefox (which may need
-  `media.webrtc.camera.allow-pipewire` set to true in about:config) and in
-  Chrome (which may need chrome://flags/#enable-webrtc-pipewire-camera).
-  This answers the open question about which output should be the default.
+- Check Firefox in a video call with the PipeWire camera (see README.md).
+  Chromium 159 on GNOME listed only physical cameras by default. With
+  `--enable-features=WebRtcPipeWireCamera` and desktop permission, a local
+  WebRTC page listed "iris: Insta360 Link 2C Pro" and played 1920×1080
+  video from `iris virtual 2e1a:4c05 --pipewire --size 1920x1080` (2026-12-25).
 - Hotplug in the window is untested, because unplugging needs a person. With
   `iris` open on a camera: unplug it (the window should say it was
   unplugged), plug it back in (the preview should come back, with your
