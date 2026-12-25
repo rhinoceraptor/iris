@@ -24,10 +24,32 @@ Seen on 2026-12-24 with `lsusb -v` and `v4l2-ctl`, `bcdDevice` 0.11, kernel
   | 11 | `ffe52d21-8030-4e2c-82d9-f587d00540bd` | 2 |
   | 12 | `a29e7641-de04-47e3-8b2b-f4341aff003b` | 11 |
 
-  Which GUID is which (motor control, peripheral control with the LED, user
-  hardware control, the H.264 encoder) is still to be matched against the
-  kernel's `uvc_ctrl.c` and libwebcam's `logitech.xml`. None of their
-  controls show up through V4L2 on 6.18.
+  None of their controls show up through V4L2 on 6.18.
+
+### Probe results
+
+`iris probe 046d:082d` on 2026-12-24, firmware 0.11, not streaming. Every
+selector set in `bmControls` answered. What we can tell so far, from the
+values alone:
+
+- **Unit 11** (`ffe52d21`) is the GUID the uvcvideo patch series calls
+  Logitech's peripheral unit, and selector 9, with 5 bytes, is where that
+  series puts the LED mode. Current value `01 03 01 00 03`. Selector 15 is 2
+  bytes, `00 00`.
+- **Unit 12** (`a29e7641`) selector 1 is a 46-byte record holding 1920x1080
+  (`80 07 38 04`) and frame intervals: the configuration for the camera's
+  H.264 encoder.
+- **Unit 8** (`69678ee4`) is read only. Selector 6 holds the USB ID and
+  `bcdDevice` (`6d 04 2d 08 11 00`).
+- **Unit 6** (`23e49ed0`) has SET-only and GET-only selectors in pairs, and
+  selector 10 reads "PYTHON_V2B", perhaps a firmware or sensor name. It looks
+  like a firmware or debug channel. Don't write to it.
+- **Unit 9** (`1f5d4ca9`) has 17 read-write selectors, mostly 1 and 2 bytes.
+  **Unit 10** (`49e40215`) has 7.
+
+Still to do: match units 9 and 10 to the controls in the kernel's
+`uvc_ctrl.c` and libwebcam's `logitech.xml` (focus motor, pan and tilt
+reset, and so on).
 
 ## Extension unit controls
 

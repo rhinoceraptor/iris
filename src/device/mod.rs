@@ -2,6 +2,7 @@
 //! through V4L2 and the UVC driver.
 
 pub mod descriptors;
+pub mod uvc;
 pub mod v4l2;
 
 use std::fmt;
@@ -9,7 +10,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 
 use descriptors::VideoControl;
 use v4l2::VideoDevice;
@@ -134,6 +135,32 @@ pub fn list_cameras() -> Result<Vec<Camera>> {
         });
     }
     Ok(cameras)
+}
+
+/// Finds the camera that `name` refers to, from the cameras plugged in: a
+/// device node such as `/dev/video0`, or a USB ID such as `2e1a:4c05`.
+///
+/// Returns an error if no camera matches, or if a USB ID matches more than
+/// one camera.
+pub fn find_camera(name: &str) -> Result<Camera> {
+    let cameras = list_cameras()?;
+    let by_node = cameras
+        .iter()
+        .find(|camera| camera.nodes.iter().any(|node| node.path == Path::new(name)));
+    if let Some(camera) = by_node {
+        return Ok(camera.clone());
+    }
+
+    let mut by_id = cameras
+        .into_iter()
+        .filter(|camera| camera.usb.id.to_string() == name.to_ascii_lowercase());
+    let Some(camera) = by_id.next() else {
+        bail!("no camera has the device node or USB ID {name:?}; `iris list` shows them");
+    };
+    if by_id.next().is_some() {
+        bail!("more than one camera has the USB ID {name}; name one by its device node");
+    }
+    Ok(camera)
 }
 
 /// A camera as found in sysfs, before its nodes have been opened.
@@ -276,7 +303,7 @@ fn read_attribute(dir: &Path, name: &str) -> Result<Option<String>> {
 fn read_hex_attribute(dir: &Path, name: &str) -> Result<u16> {
     let path = dir.join(name);
     let Some(value) = read_attribute(dir, name)? else {
-        anyhow::bail!("{} is missing or empty", path.display());
+        bail!("{} is missing or empty", path.display());
     };
     u16::from_str_radix(value.trim(), 16).with_context(|| {
         format!(

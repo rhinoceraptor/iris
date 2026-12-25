@@ -49,6 +49,58 @@ kernel 6.18.68.
   A firmware bug to work around when resetting controls to defaults.
 - The configuration also has a USB audio interface (the microphone) and a
   mass storage interface.
+- It runs at USB 2.0 speed (480 Mbit/s) on this machine, behind a hub.
+- The USB device has no serial number string. The serial number is in unit 9
+  selector 12.
+
+### Probe results
+
+`iris probe 2e1a:4c05` on 2026-12-24, firmware 2.00, not streaming. The
+driver answered `GET_INFO` and `GET_LEN` for all 32 selectors of all three
+units, and nothing went wrong with the camera.
+
+**Unit 9** matches link2ctl's Link 2 table (below) selector for selector,
+in length and in GET and SET support, for selectors 1 to 30. So this camera
+uses the vendor app's `ControlSelector` numbering, not open-360-link's. The
+video mode record (selector 2) is 61 bytes, as csmarshall measured on a Link
+2. There are two more selectors: 31 (SET only, 32 bytes) and 32 (10 bytes).
+
+Current values worth knowing, with the meaning from link2ctl where it fits:
+
+| Sel | Value | Reading |
+|---|---|---|
+| 2 | see below | Video mode record |
+| 5 | `0e` | Gesture groups: the mask link2ctl says the firmware allows |
+| 7 | `01` | Microphone noise reduction on |
+| 18 | `01` | Track speed |
+| 19 | `01` | Layout style |
+| 25 | `d8 00` | ISO 216 (auto exposure is on, so this is the camera's choice) |
+| 29 | `21 00` | Shutter 33 |
+| 30 | `02` | Auto exposure |
+
+In the video mode record, bytes 38-39 and 40-41 are both `8e 82` (0x828e,
+about half of 65535: the digital crop is centred, as linkctl describes for
+the 2C), bytes 50-51 are `64 00` (zoom 100), bytes 52-53 are `3e fe` (-450,
+link2ctl's default host pitch for DeskView), and byte 60 is `01`. Byte 0 is
+0, where link2ctl's Link 2 reads 0xff with no preset; the 61-byte layout
+needs working out before anything writes to it.
+
+**Unit 10**, selector: length, with `g` for GET and `s` for SET:
+
+1: 8 g · 2: 32 gs · 3: 9 s · 4: 11 gs · 5: 129 gs · 6: 1 gs · 7: 8 s ·
+8: 8 gs · 9: 1 gs · 10: 1 gs · 11: 2 gs · 12: 2 s · 13: 2 gs · 14: 255 g ·
+15: 2 gs · 16: 1 g · 17: 1 gs · 18: 1 gs · 19: 8 gs · 20: 1 gs · 21: 90 gs ·
+22: 1 gs · 23: 1 gs · 24: 49 g · 25: 2 gs · 26: 1 gs · 27: 1 gs · 28: 25 gs ·
+29: 4 gs · 30: 2 gs · 31: 1 gs · 32: 10 gs
+
+Selector 19 is 8 bytes, which fits linkctl's Link 2C digital crop at 0x13.
+Selector 9 is 1 byte, so open-360-link's 8-byte "host PTZ" at 0x09 doesn't
+apply to this firmware. Selector 17 is the one link2ctl says reboots the
+camera.
+
+**Unit 11**: 1: 1 g · 2: 1 gs · 3: 1 g · 4: 1 gs · 5: 1 s · 6-26: 10 gs each
+(21 records of 10 bytes, perhaps preset or tracking slots) · 27: 1 gs ·
+28: 127 gs · 29: 66 gs · 30: 62 s · 31: 19 gs · 32: 10 gs
 
 ## What the vendor app and SDK offer
 

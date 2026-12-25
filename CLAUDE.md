@@ -22,9 +22,9 @@ The tool is called **iris** (named 2026-12-24). The binary and library are
 `iris`; the Cargo package is `iriscam`, since `iris` is taken on crates.io.
 The repository directory is still `camgirl`, the placeholder name.
 
-**Status:** planning. The repository has the scaffolding (flake, justfile,
-an empty binary) and the device research in `docs/devices/`. Nothing works
-yet. The plan is in "Roadmap" at the end.
+**Status:** early. `iris list` finds UVC cameras, and `iris probe` reads
+what their extension units say about themselves. The device research is in
+`docs/devices/`. The plan is in "Roadmap" at the end.
 
 ## Hard constraints
 
@@ -106,7 +106,8 @@ later move into a background service behind D-Bus without changing either.
 | `profiles` | Settings per camera (by serial number) as TOML in `$XDG_CONFIG_HOME/iris`, applied again on reconnect |
 | `protocol` | Commands and events between the engine and its clients |
 | `ui/` | GTK4 and libadwaita, with relm4 |
-| `cli` | `list`, `controls`, `get`, `set`, `probe` |
+| `probe` | The read only probe of every extension unit selector, behind `iris probe` |
+| `cli` | `list`, `controls`, `get`, `set`, `probe` (in `main.rs` for now) |
 
 ### The control model
 
@@ -244,6 +245,16 @@ Cameras:
 - The Link 2C Pro exposes no exposure control through standard UVC; it's all
   in the XUs. Its `power_line_frequency` default (3) is past its menu's
   maximum (2).
+- The Link 2C Pro (firmware 2.00) answers `GET_INFO` and `GET_LEN` on all 32
+  selectors of its three XUs, and unit 9's lengths match link2ctl's Link 2
+  table exactly. Details in `docs/devices/insta360.md`.
+- `iris probe` output includes serial numbers (unit 9 selector 12 on the
+  Link 2C Pro). Keep raw probe output out of the repository, and leave serial
+  numbers out of `docs/devices/`.
+- uvcvideo only lets `UVCIOC_CTRL_QUERY` reach selectors set in a unit's
+  `bmControls` (others get `ENOENT`), enforces the length from `GET_LEN`
+  (`ENOBUFS`), and refuses `GET_CUR` or `SET_CUR` when `GET_INFO` doesn't
+  allow it (`EBADRQC`). Checked in `uvc_xu_ctrl_query` in `uvc_ctrl.c`.
 - Insta360 cameras ignore XU writes unless streaming, drop writes less than
   about 50 ms apart, and have hung on rapid repeated mode writes.
 - The C920's six XUs don't show up as V4L2 controls on kernel 6.18. A 2026
@@ -266,20 +277,23 @@ Cameras:
 Roughly in order, but pick what unblocks the most. Each stage ends usable.
 
 ### 1. Devices and the CLI
-- [ ] Find cameras through sysfs; tell capture nodes from metadata nodes;
+- [x] Find cameras through sysfs; tell capture nodes from metadata nodes;
       read VID, PID, serial and firmware.
-- [ ] Parse UVC descriptors from sysfs, and find units by GUID.
+- [x] Parse UVC descriptors from sysfs, and find units by GUID.
 - [ ] V4L2 controls: list, get, set, control change events.
-- [ ] `UVCIOC_CTRL_QUERY`, with the read only probe as `iris probe DEVICE`:
+- [x] `UVCIOC_CTRL_QUERY`, with the read only probe as `iris probe DEVICE`:
       every XU selector's `GET_INFO`, `GET_LEN` and current value.
-- [ ] Probe the Link 2C Pro and the C920. Record the results in
+- [x] Probe the Link 2C Pro and the C920. Record the results in
       `docs/devices/` and the descriptors in `tests/fixtures/`.
+- [ ] Hotplug: watch for cameras arriving and leaving (netlink uevents).
 - [ ] `iris list`, `iris controls`, `iris get`, `iris set` for standard
       controls.
 
 ### 2. The Insta360 backend
-- [ ] Match the probe results on the 2C Pro to the selector tables in
-      `docs/devices/insta360.md`, and decide which numbering it uses.
+- [x] Match the probe results on the 2C Pro to the selector tables in
+      `docs/devices/insta360.md`, and decide which numbering it uses: unit 9
+      is link2ctl's (the vendor app's `ControlSelector` enum).
+- [ ] Work out the 61-byte video mode record on the 2C Pro.
 - [ ] Exposure (auto or manual, ISO, shutter, compensation), HDR, white
       balance, colour filters, mirror.
 - [ ] Video modes, tracking speed and style, digital pan, tilt and zoom on the

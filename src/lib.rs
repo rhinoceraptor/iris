@@ -2,3 +2,4 @@
 //! color and effects. See CLAUDE.md for the plan.
 
 pub mod device;
+pub mod probe;

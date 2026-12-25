@@ -102,14 +102,10 @@ fn c_string(bytes: &[u8]) -> String {
 
 // ioctl request numbers, as the kernel's _IOC macros build them. This is the
 // generic layout, which x86_64 and aarch64 both use.
+const IOC_WRITE: libc::c_ulong = 1;
 const IOC_READ: libc::c_ulong = 2;
 
-pub(crate) const fn ioc(
-    direction: libc::c_ulong,
-    kind: u8,
-    number: u8,
-    size: usize,
-) -> libc::c_ulong {
+const fn ioc(direction: libc::c_ulong, kind: u8, number: u8, size: usize) -> libc::c_ulong {
     (direction << 30)
         | ((size as libc::c_ulong) << 16)
         | ((kind as libc::c_ulong) << 8)
@@ -118,6 +114,10 @@ pub(crate) const fn ioc(
 
 pub(crate) const fn ior<T>(kind: u8, number: u8) -> libc::c_ulong {
     ioc(IOC_READ, kind, number, size_of::<T>())
+}
+
+pub(crate) const fn iowr<T>(kind: u8, number: u8) -> libc::c_ulong {
+    ioc(IOC_READ | IOC_WRITE, kind, number, size_of::<T>())
 }
 
 const V4L2_CAP_VIDEO_CAPTURE: u32 = 0x0000_0001;
