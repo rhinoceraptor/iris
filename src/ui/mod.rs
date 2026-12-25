@@ -81,9 +81,6 @@ impl SimpleComponent for App {
                         add_top_bar = &adw::HeaderBar {},
 
                         gtk::Stack {
-                            #[watch]
-                            set_visible_child_name: if model.frame.is_some() { "preview" } else { "status" },
-
                             add_named[Some("status")] = &adw::StatusPage {
                                 #[watch]
                                 set_title: &model.status_title(),
@@ -99,6 +96,11 @@ impl SimpleComponent for App {
                                 set_content_fit: gtk::ContentFit::Contain,
                                 set_margin_all: 12,
                             },
+
+                            // After the pages: relm4 sets properties in the
+                            // order written, and the page must exist first.
+                            #[watch]
+                            set_visible_child_name: if model.frame.is_some() { "preview" } else { "status" },
                         },
                     },
                 },
