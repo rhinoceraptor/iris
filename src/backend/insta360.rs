@@ -1,0 +1,146 @@
+//! Insta360 Link cameras. See docs/devices/insta360.md for where these
+//! selectors come from and what's known about the rest.
+
+use std::time::Duration;
+
+use super::{Backend, Forbidden, MenuItem, ValueKind, VendorControl, Verified};
+use crate::device::descriptors::Guid;
+
+/// Unit 9 on every Link model we know of: most of the camera's settings.
+pub const UNIT_SETTINGS: Guid = Guid::new(
+    0xfaf1672d,
+    0xb71b,
+    0x4793,
+    [0x8c, 0x91, 0x7b, 0x1c, 0x9b, 0x7f, 0x95, 0xf8],
+);
+
+/// Unit 10: more settings, including the digital crop on the 2C models.
+pub const UNIT_EXTRA: Guid = Guid::new(
+    0xe307e649,
+    0x4618,
+    0xa3ff,
+    [0x82, 0xfc, 0x2d, 0x8b, 0x5f, 0x21, 0x67, 0x73],
+);
+
+pub const BACKEND: Backend = Backend {
+    name: "Insta360",
+    vendor_id: 0x2e1a,
+    // Link, Link 2 Pro, Link 2C, Link 2, Link 2C Pro, Link 2 Pro.
+    product_ids: &[0x4c01, 0x4c02, 0x4c03, 0x4c04, 0x4c05, 0x4c06],
+    controls: CONTROLS,
+    forbidden: FORBIDDEN,
+    // The firmware ignores writes to its extension units unless streaming,
+    // and drops writes less than about 50 ms apart.
+    writes_need_stream: true,
+    write_spacing: Duration::from_millis(150),
+};
+
+/// Checked by writing each control while streaming and comparing frames.
+/// See docs/devices/insta360.md.
+const LINK_2C_PRO_FIRMWARE_2_00: &[Verified] = &[Verified {
+    product_id: 0x4c05,
+    bcd_device: 0x0200,
+    date: "2026-12-24",
+}];
+
+const CONTROLS: &[VendorControl] = &[
+    VendorControl {
+        key: "exposure_mode",
+        unit: UNIT_SETTINGS,
+        selector: 30,
+        value: ValueKind::Menu {
+            items: &[
+                MenuItem {
+                    value: 1,
+                    label: "manual",
+                },
+                MenuItem {
+                    value: 2,
+                    label: "auto",
+                },
+            ],
+        },
+        verified_on: LINK_2C_PRO_FIRMWARE_2_00,
+    },
+    VendorControl {
+        key: "iso",
+        unit: UNIT_SETTINGS,
+        selector: 25,
+        // The range link2ctl found usable on a Link 2. The camera reports no
+        // range of its own.
+        value: ValueKind::U16 {
+            minimum: 100,
+            maximum: 6400,
+        },
+        verified_on: LINK_2C_PRO_FIRMWARE_2_00,
+    },
+    VendorControl {
+        key: "shutter",
+        unit: UNIT_SETTINGS,
+        selector: 29,
+        // The denominator of the exposure time: 25 is 1/25 s. The range is
+        // link2ctl's.
+        value: ValueKind::U16 {
+            minimum: 25,
+            maximum: 8000,
+        },
+        verified_on: LINK_2C_PRO_FIRMWARE_2_00,
+    },
+];
+
+/// Selectors that other projects found switch the camera's USB mode, reset
+/// or reboot it, or touch its firmware, files or identity. Several are
+/// numbered from different firmware or models than ours; we forbid them all
+/// rather than guess which numbering applies.
+const FORBIDDEN: &[Forbidden] = &[
+    Forbidden {
+        unit: UNIT_SETTINGS,
+        selector: 1,
+        reason: "EXEC_SCRIPT in the vendor app's names",
+    },
+    Forbidden {
+        unit: UNIT_SETTINGS,
+        selector: 8,
+        reason: "firmware upgrade",
+    },
+    Forbidden {
+        unit: UNIT_SETTINGS,
+        selector: 12,
+        reason: "serial number",
+    },
+    Forbidden {
+        unit: UNIT_SETTINGS,
+        selector: 13,
+        reason: "device licence",
+    },
+    Forbidden {
+        unit: UNIT_SETTINGS,
+        selector: 15,
+        reason: "file download, on some firmware",
+    },
+    Forbidden {
+        unit: UNIT_SETTINGS,
+        selector: 16,
+        reason: "file upload, on some firmware",
+    },
+    Forbidden {
+        unit: UNIT_SETTINGS,
+        selector: 17,
+        reason: "USB mode switch: the camera leaves /dev/video*",
+    },
+    Forbidden {
+        unit: UNIT_SETTINGS,
+        selector: 23,
+        reason: "public key",
+    },
+    Forbidden {
+        unit: UNIT_EXTRA,
+        selector: 2,
+        reason: "factory reset and reboot, in open-360-link's numbering",
+    },
+    Forbidden {
+        unit: UNIT_EXTRA,
+        selector: 17,
+        reason: "reboots the camera, according to link2ctl",
+    },
+];

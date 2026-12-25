@@ -1,0 +1,253 @@
+//! Vendor backends: what each vendor's cameras can do through their extension
+//! units, and how to read and write it safely.
+//!
+//! A backend is a table, not code: each control names its unit (by GUID),
+//! selector, encoding and the camera models it has been checked on, and each
+//! backend lists the selectors that must never be written. All writes go
+//! through `write`, which checks both.
+
+pub mod insta360;
+
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail};
+
+use crate::device::Camera;
+use crate::device::descriptors::Guid;
+use crate::device::uvc::Get;
+use crate::device::v4l2::VideoDevice;
+
+/// What we know about one vendor's cameras.
+pub struct Backend {
+    pub name: &'static str,
+    pub vendor_id: u16,
+    /// Product IDs this backend is for.
+    pub product_ids: &'static [u16],
+    pub controls: &'static [VendorControl],
+    /// Selectors that must never be written, whatever the payload.
+    pub forbidden: &'static [Forbidden],
+    /// The camera ignores writes unless it's streaming, so hold a stream open
+    /// while writing.
+    pub writes_need_stream: bool,
+    /// The shortest time to leave between writes. The camera may drop writes
+    /// that come closer together.
+    pub write_spacing: Duration,
+}
+
+/// A control in a vendor extension unit.
+pub struct VendorControl {
+    /// The control's name on the command line and in profiles, in the same
+    /// style as V4L2 control names.
+    pub key: &'static str,
+    pub unit: Guid,
+    pub selector: u8,
+    pub value: ValueKind,
+    /// The product IDs and firmware versions this control has been checked
+    /// on, by writing it and seeing the camera do what we expected.
+    pub verified_on: &'static [Verified],
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Verified {
+    pub product_id: u16,
+    pub bcd_device: u16,
+    /// When it was checked, as YYYY-MM-DD.
+    pub date: &'static str,
+}
+
+pub enum ValueKind {
+    /// One byte, one of these values.
+    Menu { items: &'static [MenuItem] },
+    /// A little-endian unsigned 16-bit integer in this range.
+    U16 { minimum: u16, maximum: u16 },
+}
+
+pub struct MenuItem {
+    pub value: u8,
+    pub label: &'static str,
+}
+
+/// A selector that must never be written, and why.
+pub struct Forbidden {
+    pub unit: Guid,
+    pub selector: u8,
+    pub reason: &'static str,
+}
+
+impl ValueKind {
+    /// The control's length in bytes, which must match its `GET_LEN`.
+    fn len(&self) -> u16 {
+        match self {
+            ValueKind::Menu { .. } => 1,
+            ValueKind::U16 { .. } => 2,
+        }
+    }
+}
+
+impl VendorControl {
+    /// Returns whether this control has been checked on the camera's model.
+    pub fn is_verified_on(&self, camera: &Camera) -> bool {
+        self.verified_on
+            .iter()
+            .any(|verified| verified.product_id == camera.usb.id.product)
+    }
+
+    /// Writes a value as the camera expects it. Returns an error for a value
+    /// out of range or not in the menu.
+    fn encode(&self, value: i64) -> Result<Vec<u8>> {
+        match &self.value {
+            ValueKind::Menu { items } => {
+                match items.iter().find(|item| i64::from(item.value) == value) {
+                    Some(item) => Ok(vec![item.value]),
+                    None => bail!("{} has no menu item {value}", self.key),
+                }
+            }
+            ValueKind::U16 { minimum, maximum } => {
+                if value < i64::from(*minimum) || value > i64::from(*maximum) {
+                    bail!(
+                        "{} goes from {minimum} to {maximum}, so {value} is out of range",
+                        self.key
+                    );
+                }
+                Ok((value as u16).to_le_bytes().to_vec())
+            }
+        }
+    }
+
+    fn decode(&self, bytes: &[u8]) -> Result<i64> {
+        match (&self.value, bytes) {
+            (ValueKind::Menu { .. }, [byte]) => Ok(i64::from(*byte)),
+            (ValueKind::U16 { .. }, [low, high]) => {
+                Ok(i64::from(u16::from_le_bytes([*low, *high])))
+            }
+            _ => bail!(
+                "{} read back {} bytes, which doesn't fit its type",
+                self.key,
+                bytes.len()
+            ),
+        }
+    }
+}
+
+/// Returns the backend for a camera, if we have one.
+pub fn for_camera(camera: &Camera) -> Option<&'static Backend> {
+    let id = camera.usb.id;
+    BACKENDS
+        .iter()
+        .copied()
+        .find(|backend| backend.vendor_id == id.vendor && backend.product_ids.contains(&id.product))
+}
+
+const BACKENDS: &[&Backend] = &[&insta360::BACKEND];
+
+/// Reads a vendor control's current value.
+pub fn read(device: &VideoDevice, camera: &Camera, control: &VendorControl) -> Result<i64> {
+    let unit = unit_id(camera, control)?;
+    let len = control.value.len();
+    let bytes = device
+        .xu_get(unit, control.selector, Get::Current, len)
+        .with_context(|| format!("couldn't read {} from {}", control.key, camera.name()))?;
+    control.decode(&bytes)
+}
+
+/// Writes a vendor control, after checking that the selector isn't forbidden
+/// and that the camera agrees about its length. Doesn't check whether the
+/// control is verified on this camera; callers decide that.
+pub fn write(
+    device: &VideoDevice,
+    camera: &Camera,
+    backend: &Backend,
+    control: &VendorControl,
+    value: i64,
+) -> Result<()> {
+    if let Some(forbidden) = backend
+        .forbidden
+        .iter()
+        .find(|forbidden| forbidden.unit == control.unit && forbidden.selector == control.selector)
+    {
+        // A mistake in a backend's tables, which the tests should catch.
+        bail!(
+            "refusing to write {}: unit {} selector {} is forbidden ({})",
+            control.key,
+            control.unit,
+            control.selector,
+            forbidden.reason
+        );
+    }
+
+    let unit = unit_id(camera, control)?;
+    let camera_len = device.xu_len(unit, control.selector).with_context(|| {
+        format!(
+            "couldn't ask {} the length of {}",
+            camera.name(),
+            control.key
+        )
+    })?;
+    if camera_len != control.value.len() {
+        bail!(
+            "refusing to write {}: {} says it's {camera_len} bytes long, but we expect {}",
+            control.key,
+            camera.name(),
+            control.value.len()
+        );
+    }
+
+    let bytes = control.encode(value)?;
+    device
+        .xu_set(unit, control.selector, &bytes)
+        .with_context(|| format!("couldn't set {} on {}", control.key, camera.name()))
+}
+
+/// Finds the ID of the control's unit on this camera.
+fn unit_id(camera: &Camera, control: &VendorControl) -> Result<u8> {
+    let unit = camera
+        .video_control
+        .as_ref()
+        .and_then(|video_control| video_control.extension_unit(control.unit));
+    match unit {
+        Some(unit) => Ok(unit.id),
+        None => bail!(
+            "{} has no extension unit {} for {}",
+            camera.name(),
+            control.unit,
+            control.key
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_backend_has_a_control_on_a_forbidden_selector() {
+        for backend in BACKENDS {
+            for control in backend.controls {
+                let forbidden = backend.forbidden.iter().find(|forbidden| {
+                    forbidden.unit == control.unit && forbidden.selector == control.selector
+                });
+                assert!(
+                    forbidden.is_none(),
+                    "{} control {} is on a forbidden selector",
+                    backend.name,
+                    control.key
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn control_keys_are_unique_within_a_backend() {
+        for backend in BACKENDS {
+            for (index, control) in backend.controls.iter().enumerate() {
+                let later = &backend.controls[index + 1..];
+                assert!(
+                    later.iter().all(|other| other.key != control.key),
+                    "{} has two controls named {}",
+                    backend.name,
+                    control.key
+                );
+            }
+        }
+    }
+}

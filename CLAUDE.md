@@ -97,7 +97,7 @@ later move into a background service behind D-Bus without changing either.
 |---|---|
 | `device/` | Find cameras (sysfs, hotplug through a netlink uevent socket), open V4L2 nodes, parse UVC descriptors from sysfs to find units by GUID, `UVCIOC_CTRL_QUERY`, hidraw |
 | `controls` | The generic control model below |
-| `backend/` | `generic` (whatever V4L2 offers), `insta360`, `logitech`, `elgato`. Each maps its hardware into `controls`, with quirks such as write spacing and "only while streaming" |
+| `backend/` | `generic` (whatever V4L2 offers), `insta360`, `logitech`, `elgato`. Each is a table of vendor controls (unit GUID, selector, encoding, the models it's verified on) and forbidden selectors, with quirks such as write spacing and "only while streaming". All XU writes go through `backend::write`, which refuses forbidden selectors and lengths that disagree with `GET_LEN`. `iris set` refuses controls not verified on the camera's model without `--unverified` |
 | `capture` | Stream from a camera, choose formats, keep the stream open for backends that need it |
 | `decode` | MJPEG and YUYV to frames. Pure Rust (zune-jpeg) first |
 | `pipeline/` | wgpu stages: crop, scale, colour, LUT, mirror, blur, compositing |
@@ -261,6 +261,11 @@ Cameras:
   `bmControls` (others get `ENOENT`), enforces the length from `GET_LEN`
   (`ENOBUFS`), and refuses `GET_CUR` or `SET_CUR` when `GET_INFO` doesn't
   allow it (`EBADRQC`). Checked in `uvc_xu_ctrl_query` in `uvc_ctrl.c`.
+- On the Link 2C Pro, manual exposure settings written while streaming stay
+  after the stream closes and through the next stream.
+- Check that lens covers are off before judging a camera's picture: on
+  2026-12-24 both cameras had theirs on, and their black frames looked like
+  a bug.
 - Insta360 cameras ignore XU writes unless streaming, drop writes less than
   about 50 ms apart, and have hung on rapid repeated mode writes.
 - The C920's six XUs don't show up as V4L2 controls on kernel 6.18. A 2026
@@ -303,8 +308,9 @@ Roughly in order, but pick what unblocks the most. Each stage ends usable.
       `docs/devices/insta360.md`, and decide which numbering it uses: unit 9
       is link2ctl's (the vendor app's `ControlSelector` enum).
 - [ ] Work out the 61-byte video mode record on the 2C Pro.
-- [ ] Exposure (auto or manual, ISO, shutter, compensation), HDR, white
-      balance, colour filters, mirror.
+- [x] Exposure mode, ISO and shutter, verified on the 2C Pro (firmware
+      2.00), through `iris set` with `backend::insta360`.
+- [ ] Exposure compensation, HDR, white balance, colour filters, mirror.
 - [ ] Video modes, tracking speed and style, digital pan, tilt and zoom on the
       2C, presets.
 - [ ] Gestures, privacy mode, microphone modes, device status.

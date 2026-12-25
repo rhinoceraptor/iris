@@ -1,8 +1,8 @@
 //! Requests to a camera's UVC extension units, through the uvcvideo driver's
 //! `UVCIOC_CTRL_QUERY` ioctl on the camera's video node.
 //!
-//! This module can only read. Writes will come with the backends, which
-//! know which selectors are safe to write and what they take.
+//! Reads are public, for probing. Writes are only for `crate::backend`, which
+//! knows which selectors are safe to write and what they take.
 
 use std::io;
 
@@ -88,6 +88,13 @@ impl VideoDevice {
         Ok(data)
     }
 
+    /// Sends `SET_CUR` to an extension unit control. Only `crate::backend`
+    /// should call this, after checking the selector against its tables.
+    pub(crate) fn xu_set(&self, unit: u8, selector: u8, data: &[u8]) -> io::Result<()> {
+        let mut data = data.to_vec();
+        self.xu_query(unit, selector, UVC_SET_CUR, &mut data)
+    }
+
     fn xu_query(&self, unit: u8, selector: u8, query: u8, data: &mut [u8]) -> io::Result<()> {
         let Ok(size) = u16::try_from(data.len()) else {
             return Err(io::Error::from(io::ErrorKind::InvalidInput));
@@ -105,6 +112,7 @@ impl VideoDevice {
     }
 }
 
+const UVC_SET_CUR: u8 = 0x01;
 const UVC_GET_CUR: u8 = 0x81;
 const UVC_GET_MIN: u8 = 0x82;
 const UVC_GET_MAX: u8 = 0x83;

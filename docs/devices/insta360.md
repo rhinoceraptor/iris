@@ -105,6 +105,23 @@ camera.
 (21 records of 10 bytes, perhaps preset or tracking slots) · 27: 1 gs ·
 28: 127 gs · 29: 66 gs · 30: 62 s · 31: 19 gs · 32: 10 gs
 
+### Exposure, checked by writing
+
+On 2026-12-24, firmware 2.00, with `iris set` (which streams 1280x720 MJPEG
+while it writes) and `iris snapshot`, comparing the mean brightness of
+frames:
+
+- Unit 9 selector 30, exposure mode: 1 is manual, 2 is auto.
+- Selector 25, ISO, little-endian u16. At shutter 100, mean brightness went
+  from 39 at ISO 100 up to 183 at ISO 4800. In auto mode it reads the ISO the
+  camera chose (384 in a lit room; 6385 with the lens cover on).
+- Selector 29, shutter, little-endian u16: the denominator of the exposure
+  time. At ISO 800, mean brightness went from 171 at 25 (1/25 s) down to 36
+  at 1000. Auto mode reads 33 at 30 fps.
+- Manual settings stayed after the writing stream closed, and through the
+  next stream. Not checked yet: whether they survive unplugging.
+- ISO 6400 wasn't tried with the lens uncovered; 4800 was the highest.
+
 ## What the vendor app and SDK offer
 
 Insta360's own SDK documentation (linked below) lists these for the Link
