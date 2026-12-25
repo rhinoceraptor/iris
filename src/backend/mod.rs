@@ -60,6 +60,8 @@ pub enum ValueKind {
     Menu { items: &'static [MenuItem] },
     /// A little-endian unsigned 16-bit integer in this range.
     U16 { minimum: u16, maximum: u16 },
+    /// A little-endian signed 16-bit integer in this range.
+    I16 { minimum: i16, maximum: i16 },
 }
 
 pub struct MenuItem {
@@ -80,6 +82,7 @@ impl ValueKind {
         match self {
             ValueKind::Menu { .. } => 1,
             ValueKind::U16 { .. } => 2,
+            ValueKind::I16 { .. } => 2,
         }
     }
 }
@@ -111,6 +114,15 @@ impl VendorControl {
                 }
                 Ok((value as u16).to_le_bytes().to_vec())
             }
+            ValueKind::I16 { minimum, maximum } => {
+                if value < i64::from(*minimum) || value > i64::from(*maximum) {
+                    bail!(
+                        "{} goes from {minimum} to {maximum}, so {value} is out of range",
+                        self.key
+                    );
+                }
+                Ok((value as i16).to_le_bytes().to_vec())
+            }
         }
     }
 
@@ -119,6 +131,9 @@ impl VendorControl {
             (ValueKind::Menu { .. }, [byte]) => Ok(i64::from(*byte)),
             (ValueKind::U16 { .. }, [low, high]) => {
                 Ok(i64::from(u16::from_le_bytes([*low, *high])))
+            }
+            (ValueKind::I16 { .. }, [low, high]) => {
+                Ok(i64::from(i16::from_le_bytes([*low, *high])))
             }
             _ => bail!(
                 "{} read back {} bytes, which doesn't fit its type",

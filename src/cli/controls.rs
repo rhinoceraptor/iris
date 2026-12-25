@@ -182,6 +182,9 @@ fn describe_vendor(control: &VendorControl) -> String {
             format!("vendor menu ({})", items.join(", "))
         }
         ValueKind::U16 { minimum, maximum } => format!("vendor integer {minimum} to {maximum}"),
+        ValueKind::I16 { minimum, maximum } => {
+            format!("vendor integer {minimum} to {maximum}")
+        }
     }
 }
 
@@ -192,7 +195,7 @@ fn show_vendor_value(control: &VendorControl, value: i64) -> String {
             Some(item) => item.label.to_string(),
             None => format!("{value} (not in the menu)"),
         },
-        ValueKind::U16 { .. } => value.to_string(),
+        ValueKind::U16 { .. } | ValueKind::I16 { .. } => value.to_string(),
     }
 }
 
@@ -221,7 +224,7 @@ fn parse_vendor_value(control: &VendorControl, text: Option<&str>) -> Result<i64
                 }
             }
         }
-        ValueKind::U16 { .. } => text
+        ValueKind::U16 { .. } | ValueKind::I16 { .. } => text
             .parse::<i64>()
             .with_context(|| format!("{key} takes a whole number, not {text:?}")),
     }

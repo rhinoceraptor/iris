@@ -271,6 +271,9 @@ Cameras:
   `bmControls` (others get `ENOENT`), enforces the length from `GET_LEN`
   (`ENOBUFS`), and refuses `GET_CUR` or `SET_CUR` when `GET_INFO` doesn't
   allow it (`EBADRQC`). Checked in `uvc_xu_ctrl_query` in `uvc_ctrl.c`.
+- Don't trust a vendor control's GET_MIN, GET_MAX and GET_RES: the Link 2C
+  Pro reports zeros for ISO and shutter, and a wrong range for exposure
+  compensation. Work ranges out from documentation and by testing.
 - On the Link 2C Pro, manual exposure settings written while streaming stay
   after the stream closes and through the next stream.
 - Check that lens covers are off before judging a camera's picture: on
@@ -320,7 +323,8 @@ Roughly in order, but pick what unblocks the most. Each stage ends usable.
 - [ ] Work out the 61-byte video mode record on the 2C Pro.
 - [x] Exposure mode, ISO and shutter, verified on the 2C Pro (firmware
       2.00), through `iris set` with `backend::insta360`.
-- [ ] Exposure compensation, HDR, white balance, colour filters, mirror.
+- [x] Exposure compensation (hundredths of an EV), verified the same way.
+- [ ] HDR, white balance, colour filters, mirror.
 - [ ] Video modes, tracking speed and style, digital pan, tilt and zoom on the
       2C, presets.
 - [ ] Gestures, privacy mode, microphone modes, device status.

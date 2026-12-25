@@ -86,6 +86,18 @@ const CONTROLS: &[VendorControl] = &[
         },
         verified_on: LINK_2C_PRO_FIRMWARE_2_00,
     },
+    VendorControl {
+        key: "exposure_compensation",
+        unit: UNIT_SETTINGS,
+        selector: 9,
+        // In hundredths of an EV, -3 to +3 EV. The camera's own GET_MIN and
+        // GET_MAX (fc 00 and 04 00) are wrong.
+        value: ValueKind::I16 {
+            minimum: -300,
+            maximum: 300,
+        },
+        verified_on: LINK_2C_PRO_FIRMWARE_2_00,
+    },
 ];
 
 /// Selectors that other projects found switch the camera's USB mode, reset

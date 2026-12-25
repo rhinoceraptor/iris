@@ -118,6 +118,13 @@ frames:
 - Selector 29, shutter, little-endian u16: the denominator of the exposure
   time. At ISO 800, mean brightness went from 171 at 25 (1/25 s) down to 36
   at 1000. Auto mode reads 33 at 30 fps.
+- Selector 9, exposure compensation, little-endian i16 in hundredths of an
+  EV, -300 to +300. The camera reports GET_MIN `fc 00` and GET_MAX `04 00`,
+  which are wrong: read as a signed byte that looks like -4 to +4, and our
+  first test wrote `fc 00` thinking it was -4 (it's +252, +2.5 EV). Working
+  out the exposure change from the ISO and shutter auto exposure chose:
+  -100, -200, -300 gave -1.0, -2.1, -3.1 EV, and +100, +200, +300 gave +1.2,
+  +1.9, +2.8 EV. Every value read back exactly.
 - Manual settings stayed after the writing stream closed, and through the
   next stream. Not checked yet: whether they survive unplugging.
 - ISO 6400 wasn't tried with the lens uncovered; 4800 was the highest.
