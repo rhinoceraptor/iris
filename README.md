@@ -10,7 +10,7 @@ framing modes, exposure, HDR and gestures. It adds what the camera can't do
 in software, such as background blur and auto framing, and sends the result
 to a virtual camera that video call and streaming apps can use.
 
-Nothing works yet. The plan is in [CLAUDE.md](CLAUDE.md), and what we know
+The plan is in [AGENTS.md](AGENTS.md), and what we know
 about each vendor's cameras is in [docs/devices](docs/devices).
 
 ## Cameras
@@ -24,6 +24,28 @@ next. Any UVC camera gets its standard controls.
 Development uses Nix. `nix develop` gives a shell with the tools, and
 `nix build` builds the app in `result/bin/iris`. `cargo test` runs without a
 camera plugged in.
+
+## Using iris in a browser call
+
+Run `just run`, select a camera and turn on **Virtual camera**. Keep iris
+open. The switch publishes a PipeWire source with the camera name prefixed
+by `iris: `, for example **iris: Insta360 Link 2C Pro**.
+Browsers using only V4L2 will list the physical cameras and miss iris.
+
+If iris is missing, enable PipeWire camera capture in your browser.
+
+- **Chromium** — open `chrome://flags/#enable-webrtc-pipewire-camera`,
+  choose **Enabled** and relaunch.
+- **Firefox** — open `about:config`, set
+  `media.webrtc.camera.allow-pipewire` to `true` and restart.
+
+Keep the browser focused when requesting camera access. Allow the desktop
+camera prompt and the site's camera request, then select the **iris**
+entry in the call's video settings. Choosing the physical camera directly
+can fail because iris is already streaming from it.
+
+To check whether iris is publishing, run `wpctl status` and look under
+Video Sources while the switch is on.
 
 ## License
 
