@@ -31,14 +31,24 @@ The Nix package includes the launcher and icon. For a development checkout,
 `just install-desktop` registers the release build in your user applications
 menu. Run it again if you move the checkout.
 
-On GNOME, enable **AppIndicator and KStatusNotifierItem Support**. The Iris
-menu in the top bar lets you switch cameras, share the virtual camera,
-mirror the image and toggle background blur. Blur resumes at the last
-strength used in this session, or 50% if none was set.
+On GNOME 51, run `just install-panel` to install the launcher and the
+**Iris Camera Controls** extension from this checkout. Sign out and back
+in if GNOME hasn't discovered it yet. For a system installation, the Nix
+package includes the extension under `share/gnome-shell/extensions`.
+
+Click the Iris icon in the top bar for a live preview, camera selector,
+virtual camera switch and a scrollable column of all camera controls.
+Press Escape or click away to dismiss it. The expand button opens the full
+window. GTK renders both views from one camera session. The extension
+positions the compact window and never receives camera frames.
+
+Other StatusNotifier trays, including GNOME's AppIndicator extension,
+offer the same view through **Quick controls**. Its position is up to
+the window manager. The fallback menu also has shortcuts for switching
+cameras, sharing the virtual camera, mirroring and background blur.
 
 **Closing the window keeps the camera active** while the tray is available.
-Choose **Open Iris** to restore the preview. Choose **Quit Iris** or press
-Ctrl+Q in the window to release the camera. Without a tray host, closing
+Use the quit button, **Quit Iris** or Ctrl+Q to release the camera. Without a tray host, closing
 the window exits.
 
 ## Using iris in a browser call

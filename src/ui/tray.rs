@@ -8,6 +8,7 @@ use super::{APP_ID, App, Message};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct State {
+    shell_panel: bool,
     cameras: Vec<String>,
     selected: Option<usize>,
     live: bool,
@@ -24,6 +25,7 @@ impl State {
             .map(|s| *s.software.lock().unwrap())
             .unwrap_or_default();
         Self {
+            shell_panel: app.shell_panel,
             cameras: app
                 .cameras
                 .iter()
@@ -76,8 +78,21 @@ impl ksni::Tray for Indicator {
     fn title(&self) -> String {
         "Iris".into()
     }
+    fn status(&self) -> ksni::Status {
+        if self.state.shell_panel {
+            ksni::Status::Passive
+        } else {
+            ksni::Status::Active
+        }
+    }
     fn icon_name(&self) -> String {
-        APP_ID.into()
+        let path = relm4::gtk::glib::user_data_dir()
+            .join(format!("icons/hicolor/scalable/apps/{APP_ID}.svg"));
+        if path.is_file() {
+            path.to_string_lossy().into_owned()
+        } else {
+            APP_ID.into()
+        }
     }
 
     fn tray_unavailable(&self, _: ksni::Error) -> bool {
@@ -95,6 +110,12 @@ impl ksni::Tray for Indicator {
     fn menu(&self) -> Vec<MenuItem<Self>> {
         let state = &self.state;
         let mut items = vec![
+            StandardItem {
+                label: "Quick controls".into(),
+                activate: Box::new(|tray: &mut Self, _| tray.input.emit(Message::Compact)),
+                ..Default::default()
+            }
+            .into(),
             StandardItem {
                 label: "Open Iris".into(),
                 activate: Box::new(|tray: &mut Self, token| tray.input.emit(Message::Show(token))),

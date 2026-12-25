@@ -42,3 +42,27 @@ install-desktop:
     install -Dm644 "data/$id.svg" "$data/icons/hicolor/scalable/apps/$id.svg"
     mkdir -p "$data/applications"
     sed "s|^Exec=iris$|Exec=\"$PWD/target/release/iris\"|" "data/$id.desktop" > "$data/applications/$id.desktop"
+
+# GNOME Shell positions the compact GTK view under the panel icon.
+install-panel: install-desktop
+    #!/usr/bin/env bash
+    set -eu
+    uuid=iris@rhinoceraptor.github.io
+    dest="${XDG_DATA_HOME:-$HOME/.local/share}/gnome-shell/extensions/$uuid"
+    install -Dm644 data/gnome/* -t "$dest"
+    install -m644 data/io.github.rhinoceraptor.Iris.svg "$dest/iris.svg"
+    if gnome-extensions info "$uuid" >/dev/null 2>&1; then
+        gnome-extensions enable "$uuid"
+    else
+        # GNOME discovers extensions installed by hand at login.
+        enabled=$(gsettings get org.gnome.shell enabled-extensions)
+        if [[ $enabled != *"'$uuid'"* ]]; then
+            if [[ $enabled == *'[]' ]]; then
+                enabled="['$uuid']"
+            else
+                enabled="${enabled%]}, '$uuid']"
+            fi
+            gsettings set org.gnome.shell enabled-extensions "$enabled"
+        fi
+        echo "Sign out and back in to load Iris Camera Controls."
+    fi

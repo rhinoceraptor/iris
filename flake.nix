@@ -43,6 +43,9 @@
           postInstall = ''
             install -Dm644 data/*.desktop -t $out/share/applications
             install -Dm644 data/*.svg -t $out/share/icons/hicolor/scalable/apps
+            panel=$out/share/gnome-shell/extensions/iris@rhinoceraptor.github.io
+            install -Dm644 data/gnome/* -t "$panel"
+            install -m644 data/*.svg "$panel/iris.svg"
           '';
           # wgpu dlopens Vulkan and GL, so they don't show up as links.
           preFixup = ''

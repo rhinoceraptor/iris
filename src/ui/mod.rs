@@ -1,5 +1,6 @@
 //! The GTK window: a camera menu above the preview and controls.
 
+mod compact;
 mod controls;
 mod preview;
 mod tray;
@@ -34,12 +35,17 @@ pub const APP_ID: &str = "io.github.rhinoceraptor.Iris";
 /// Closing the window keeps the session alive while a tray host is available.
 pub fn run() {
     // Our own arguments were already parsed; don't let GTK see them.
-    let app = RelmApp::new(APP_ID).with_args(Vec::new());
+    let app = RelmApp::new(APP_ID)
+        .with_args(Vec::new())
+        .visible_on_activate(false);
     app.run::<App>(());
 }
 
 struct App {
     window: adw::ApplicationWindow,
+    compact: compact::Compact,
+    shell_panel: bool,
+    tray_available: bool,
     tray: relm4::Sender<tray::State>,
     last_menu: Option<tray::State>,
     blur_strength: i64,
@@ -78,6 +84,7 @@ struct Session {
     camera: Camera,
     controls: Vec<CameraControl>,
     panel: ControlsPanel,
+    compact_panel: ControlsPanel,
     writer: Writer,
     /// The preview, while it's streaming. Insta360 cameras also need this
     /// stream for their vendor controls to take effect.
@@ -94,6 +101,8 @@ struct Session {
 #[derive(Debug)]
 enum Message {
     TrayAvailable(bool),
+    ShellPanel(bool),
+    Compact,
     Show(Option<String>),
     ToggleVirtual,
     ToggleEffect(SoftwareControl),
@@ -241,7 +250,35 @@ impl SimpleComponent for App {
         quit.connect_activate(move |_, _| input.emit(Message::Quit));
         app.add_action(&quit);
         app.set_accels_for_action("app.quit", &["<Primary>q"]);
+        let virtual_camera = gtk::Switch::new();
+        let input = sender.input_sender().clone();
+        let activate = input.clone();
+        app.connect_activate(move |_| activate.emit(Message::Show(None)));
+        if let Some(bus) = app.dbus_connection() {
+            let appeared = input.clone();
+            let vanished = input.clone();
+            gtk::gio::bus_watch_name_on_connection(
+                &bus,
+                "io.github.rhinoceraptor.Iris.Panel",
+                gtk::gio::BusNameWatcherFlags::NONE,
+                move |_, _, _| appeared.emit(Message::ShellPanel(true)),
+                move |_, _| vanished.emit(Message::ShellPanel(false)),
+            );
+        }
+        // The hidden compact window also belongs to the application. Quit
+        // explicitly on close when neither tray host can reopen the window.
+        let close = input.clone();
+        root.connect_close_request(move |window| {
+            if !window.hides_on_close() {
+                close.emit(Message::Quit);
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
         let mut model = App {
+            compact: compact::Compact::new(&app, &virtual_camera, input),
+            shell_panel: false,
+            tray_available: false,
             window: root.clone(),
             tray: tray::start(sender.input_sender().clone()),
             last_menu: None,
@@ -253,7 +290,7 @@ impl SimpleComponent for App {
             camera_list: gtk::ListBox::new(),
             error,
             profile_directory: None,
-            virtual_camera: gtk::Switch::new(),
+            virtual_camera,
             session: None,
             frame: None,
             preview_error: None,
@@ -288,11 +325,14 @@ impl SimpleComponent for App {
     fn update(&mut self, message: Self::Input, sender: ComponentSender<Self>) {
         let update_menu = !matches!(message, Message::FrameReady);
         match message {
-            Message::TrayAvailable(available) => self.window.set_hide_on_close(available),
+            Message::TrayAvailable(available) => self.tray_available = available,
+            Message::ShellPanel(available) => self.shell_panel = available,
+            Message::Compact => self.compact.toggle(),
             Message::Show(token) => {
                 if let Some(token) = token {
                     self.window.set_startup_id(&token);
                 }
+                self.compact.hide();
                 self.window.present();
             }
             Message::Quit => {
@@ -330,6 +370,7 @@ impl SimpleComponent for App {
                     return;
                 };
                 if let Some(frame) = session.preview.as_ref().and_then(Preview::take_frame) {
+                    self.compact.set_frame(Some(&frame), "");
                     self.frame = Some(frame);
                 }
                 if !session.profile_applied {
@@ -413,6 +454,16 @@ impl SimpleComponent for App {
 
 impl App {
     fn sync_tray(&mut self) {
+        self.window
+            .set_hide_on_close(self.tray_available || self.shell_panel);
+        if self.frame.is_none() {
+            self.compact.set_frame(
+                None,
+                &self
+                    .status_description()
+                    .unwrap_or_else(|| self.status_title()),
+            );
+        }
         if let Some(session) = &self.session {
             let strength = SoftwareControl::BackgroundBlur.get(&session.software.lock().unwrap());
             if strength > 0 {
@@ -434,6 +485,7 @@ impl App {
         };
         self.blur_strength = 50;
         self.selected = Some(index);
+        self.compact.set_cameras(&self.cameras, self.selected);
         self.chosen = Some(camera.clone());
         // Close the old camera before opening the new one.
         self.close_session();
@@ -464,12 +516,15 @@ impl App {
             }),
             None => Profile::default(),
         };
-        let panel = {
+        let make_panel = || {
             let input = sender.input_sender().clone();
             ControlsPanel::new(&controls, move |index, value| {
                 input.emit(Message::ControlChanged(index, value));
             })
         };
+        let panel = make_panel();
+        let compact_panel = make_panel();
+        self.compact.set_panel(Some(&compact_panel));
         self.controls_holder.append(&panel.page);
         let software = Arc::new(std::sync::Mutex::new(pipeline::Settings::default()));
         let writer = {
@@ -511,6 +566,7 @@ impl App {
             camera,
             controls,
             panel,
+            compact_panel,
             writer,
             preview: Some(preview),
             profile,
@@ -524,6 +580,7 @@ impl App {
     fn close_session(&mut self) {
         self.save_profile();
         if let Some(session) = self.session.take() {
+            self.compact.set_panel(None);
             self.controls_holder.remove(&session.panel.page);
         }
         self.frame = None;
@@ -614,6 +671,7 @@ impl App {
 
     /// Fills the camera menu from `cameras`, and selects the chosen camera's row.
     fn fill_camera_list(&self) {
+        self.compact.set_cameras(&self.cameras, self.selected);
         while let Some(row) = self.camera_list.row_at_index(0) {
             self.camera_list.remove(&row);
         }
@@ -678,6 +736,7 @@ impl App {
             })
             .collect();
         session.panel.show(&session.controls, &values);
+        session.compact_panel.show(&session.controls, &values);
     }
 
     fn selected_camera(&self) -> Option<&Camera> {

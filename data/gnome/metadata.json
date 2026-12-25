@@ -1,0 +1,7 @@
+{
+  "uuid": "iris@rhinoceraptor.github.io",
+  "name": "Iris Camera Controls",
+  "description": "Open the Iris preview and controls beneath the camera icon.",
+  "shell-version": ["51"],
+  "version": 1
+}

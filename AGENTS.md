@@ -472,7 +472,9 @@ Roughly in order, but pick what unblocks the most. Each stage ends usable.
       window.
 - [x] Tray icon and quick controls via `ui::tray` (ksni). With a tray host,
       closing hides the window and keeps GTK and the camera running.
-      Quit Iris or Ctrl+Q ends the session.
+      Quit Iris or Ctrl+Q ends the session. On GNOME 51, `data/gnome`
+      anchors the single-column GTK view (`ui::compact`) beneath the icon.
+      The fallback menu opens it through Quick controls.
 - [ ] A NixOS module that sets up v4l2loopback and the service.
 - [ ] More vendors: OBSBOT, newer Logitech (Brio 500 series, MX Brio), Razer
       Kiyo, Anker.
