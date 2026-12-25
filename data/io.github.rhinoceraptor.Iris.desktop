@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Iris
+Comment=Control webcams and share a virtual camera
+Exec=iris
+Icon=io.github.rhinoceraptor.Iris
+Terminal=false
+Categories=AudioVideo;Video;GTK;
+StartupNotify=true

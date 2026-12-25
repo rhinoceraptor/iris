@@ -40,6 +40,10 @@
             rustPlatform.bindgenHook
           ];
           buildInputs = buildLibs pkgs;
+          postInstall = ''
+            install -Dm644 data/*.desktop -t $out/share/applications
+            install -Dm644 data/*.svg -t $out/share/icons/hicolor/scalable/apps
+          '';
           # wgpu dlopens Vulkan and GL, so they don't show up as links.
           preFixup = ''
             gappsWrapperArgs+=(--prefix LD_LIBRARY_PATH : ${pkgs.lib.makeLibraryPath (runtimeLibs pkgs)})

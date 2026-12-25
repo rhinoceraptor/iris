@@ -2,6 +2,7 @@
 
 mod controls;
 mod preview;
+mod tray;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -10,7 +11,7 @@ use relm4::adw::prelude::*;
 use relm4::gtk::{gdk, glib};
 use relm4::{ComponentParts, ComponentSender, RelmApp, RelmWidgetExt, SimpleComponent, adw, gtk};
 
-use iris::controls::{CameraControl, WriteResult, Writer};
+use iris::controls::{CameraControl, Provider, SoftwareControl, WriteResult, Writer};
 use iris::device::hotplug::{self, HotplugMonitor};
 use iris::device::v4l2::VideoDevice;
 use iris::device::{self, Camera};
@@ -30,7 +31,7 @@ const RELIST_ATTEMPTS: u32 = 5;
 
 pub const APP_ID: &str = "io.github.rhinoceraptor.Iris";
 
-/// Opens the window and runs until it's closed.
+/// Closing the window keeps the session alive while a tray host is available.
 pub fn run() {
     // Our own arguments were already parsed; don't let GTK see them.
     let app = RelmApp::new(APP_ID).with_args(Vec::new());
@@ -38,6 +39,10 @@ pub fn run() {
 }
 
 struct App {
+    window: adw::ApplicationWindow,
+    tray: relm4::Sender<tray::State>,
+    last_menu: Option<tray::State>,
+    blur_strength: i64,
     cameras: Vec<Camera>,
     selected: Option<usize>,
     /// The camera the user chose, kept while it's unplugged so we can open it
@@ -88,6 +93,11 @@ struct Session {
 
 #[derive(Debug)]
 enum Message {
+    TrayAvailable(bool),
+    Show(Option<String>),
+    ToggleVirtual,
+    ToggleEffect(SoftwareControl),
+    Quit,
     Select(usize),
     FrameReady,
     PreviewFailed(String),
@@ -120,6 +130,7 @@ impl SimpleComponent for App {
         adw::ApplicationWindow {
             #[watch]
             set_title: Some(model.selected_camera().map(Camera::name).unwrap_or("iris")),
+            set_icon_name: Some(APP_ID),
             set_default_size: (1100, 700),
 
             adw::ToolbarView {
@@ -224,7 +235,17 @@ impl SimpleComponent for App {
         };
         // Start on the first camera, as there's nothing else to show.
         let selected = if cameras.is_empty() { None } else { Some(0) };
+        let app = relm4::main_application();
+        let quit = gtk::gio::SimpleAction::new("quit", None);
+        let input = sender.input_sender().clone();
+        quit.connect_activate(move |_, _| input.emit(Message::Quit));
+        app.add_action(&quit);
+        app.set_accels_for_action("app.quit", &["<Primary>q"]);
         let mut model = App {
+            window: root.clone(),
+            tray: tray::start(sender.input_sender().clone()),
+            last_menu: None,
+            blur_strength: 50,
             cameras,
             selected: None,
             chosen: None,
@@ -252,6 +273,7 @@ impl SimpleComponent for App {
         let virtual_camera = model.virtual_camera.clone();
         let widgets = view_output!();
         model.fill_camera_list();
+        model.sync_tray();
         model.watch_hotplug(&sender);
 
         let input = sender.input_sender().clone();
@@ -264,8 +286,45 @@ impl SimpleComponent for App {
     }
 
     fn update(&mut self, message: Self::Input, sender: ComponentSender<Self>) {
+        let update_menu = !matches!(message, Message::FrameReady);
         match message {
-            Message::Select(index) => self.select(index, &sender),
+            Message::TrayAvailable(available) => self.window.set_hide_on_close(available),
+            Message::Show(token) => {
+                if let Some(token) = token {
+                    self.window.set_startup_id(&token);
+                }
+                self.window.present();
+            }
+            Message::Quit => {
+                self.close_session();
+                relm4::main_application().quit();
+                return;
+            }
+            Message::ToggleVirtual => self
+                .virtual_camera
+                .set_active(!self.virtual_camera.is_active()),
+            Message::ToggleEffect(effect) => {
+                if let Some(session) = &self.session
+                    && let Some(index) = session.controls.iter().position(
+                        |c| matches!(c.provider, Provider::Software(control) if control == effect),
+                    )
+                {
+                    let current = effect.get(&session.software.lock().unwrap());
+                    let value = if current != 0 {
+                        0
+                    } else if effect == SoftwareControl::BackgroundBlur {
+                        self.blur_strength
+                    } else {
+                        1
+                    };
+                    sender.input(Message::ControlChanged(index, value));
+                }
+            }
+            Message::Select(index) => {
+                self.select(index, &sender);
+                self.camera_list
+                    .select_row(self.camera_list.row_at_index(index as i32).as_ref());
+            }
             Message::FrameReady => {
                 let Some(session) = &mut self.session else {
                     return;
@@ -342,16 +401,38 @@ impl SimpleComponent for App {
             }
             Message::Relist(attempt) => self.relist(attempt, &sender),
         }
+        if update_menu {
+            self.sync_tray();
+        }
+    }
+
+    fn shutdown(&mut self, _: &mut Self::Widgets, _: relm4::Sender<Self::Output>) {
+        self.close_session();
     }
 }
 
 impl App {
+    fn sync_tray(&mut self) {
+        if let Some(session) = &self.session {
+            let strength = SoftwareControl::BackgroundBlur.get(&session.software.lock().unwrap());
+            if strength > 0 {
+                self.blur_strength = strength;
+            }
+        }
+        let state = tray::State::read(self);
+        if self.last_menu.as_ref() != Some(&state) {
+            self.last_menu = Some(state.clone());
+            let _ = self.tray.send(state);
+        }
+    }
+
     /// Switches to another camera: stops the old preview, and starts one for
     /// the new camera.
     fn select(&mut self, index: usize, sender: &ComponentSender<Self>) {
         let Some(camera) = self.cameras.get(index).cloned() else {
             return;
         };
+        self.blur_strength = 50;
         self.selected = Some(index);
         self.chosen = Some(camera.clone());
         // Close the old camera before opening the new one.

@@ -25,6 +25,22 @@ Development uses Nix. `nix develop` gives a shell with the tools, and
 `nix build` builds the app in `result/bin/iris`. `cargo test` runs without a
 camera plugged in.
 
+## Desktop and tray
+
+The Nix package includes the launcher and icon. For a development checkout,
+`just install-desktop` registers the release build in your user applications
+menu. Run it again if you move the checkout.
+
+On GNOME, enable **AppIndicator and KStatusNotifierItem Support**. The Iris
+menu in the top bar lets you switch cameras, share the virtual camera,
+mirror the image and toggle background blur. Blur resumes at the last
+strength used in this session, or 50% if none was set.
+
+**Closing the window keeps the camera active** while the tray is available.
+Choose **Open Iris** to restore the preview. Choose **Quit Iris** or press
+Ctrl+Q in the window to release the camera. Without a tray host, closing
+the window exits.
+
 ## Using iris in a browser call
 
 Run `just run`, select a camera and turn on **Virtual camera**. Keep iris

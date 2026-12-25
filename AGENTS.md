@@ -469,7 +469,10 @@ Roughly in order, but pick what unblocks the most. Each stage ends usable.
 
 ### Later
 - [ ] A background service on D-Bus, so the virtual camera outlives the
-      window. A tray icon where the desktop has one.
+      window.
+- [x] Tray icon and quick controls via `ui::tray` (ksni). With a tray host,
+      closing hides the window and keeps GTK and the camera running.
+      Quit Iris or Ctrl+Q ends the session.
 - [ ] A NixOS module that sets up v4l2loopback and the service.
 - [ ] More vendors: OBSBOT, newer Logitech (Brio 500 series, MX Brio), Razer
       Kiyo, Anker.
