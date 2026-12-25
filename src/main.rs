@@ -1,12 +1,14 @@
 use std::os::fd::{AsFd, AsRawFd};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 
 use iris::device::hotplug::{self, HotplugMonitor};
 use iris::device::uvc::Get;
-use iris::device::v4l2::{Control, ControlKind, VideoDevice};
+use iris::device::v4l2::{Control, ControlKind, PixelFormat, Stream, VideoDevice};
 use iris::device::{self, Camera, NodeKind};
 use iris::probe::{self, SelectorReport};
 
@@ -51,6 +53,21 @@ enum Command {
         /// Every camera if left out
         camera: Option<String>,
     },
+    /// Save one MJPEG frame from a camera to a file
+    Snapshot {
+        /// A device node such as /dev/video0, or a USB ID such as 2e1a:4c05
+        camera: String,
+        /// Where to write the JPEG
+        file: PathBuf,
+        /// The frame size to ask for, such as 1920x1080. The camera picks
+        /// the nearest it has
+        #[arg(long, default_value = "1920x1080", value_parser = parse_size)]
+        size: (u32, u32),
+        /// How many frames to throw away first, while the camera's automatic
+        /// exposure and white balance settle
+        #[arg(long, default_value_t = 30)]
+        skip: u32,
+    },
     /// Show what a camera's extension units say about each of their controls.
     /// Only reads from the camera
     Probe {
@@ -71,6 +88,12 @@ fn main() -> ExitCode {
         Command::Get { camera, control } => get(&camera, &control),
         Command::Set { camera, settings } => set(&camera, &settings),
         Command::Watch { camera } => watch(camera.as_deref()),
+        Command::Snapshot {
+            camera,
+            file,
+            size,
+            skip,
+        } => snapshot(&camera, &file, size, skip),
         Command::Probe { camera, full } => probe(camera.as_deref(), full),
     };
     match result {
@@ -325,6 +348,35 @@ fn print_control_events(watched: &Watched) -> Result<()> {
         println!("[{name}] {}: {}", control.key(), changes.join(", "));
     }
     Ok(())
+}
+
+fn snapshot(name: &str, file: &Path, (width, height): (u32, u32), skip: u32) -> Result<()> {
+    let camera = device::find_camera(name)?;
+    let device = open_capture_node(&camera)?;
+    let mut stream = Stream::start(&device, PixelFormat::MJPEG, width, height)?;
+    let format = stream.format();
+    let timeout = Duration::from_secs(5);
+    for _ in 0..skip {
+        stream.next_frame(timeout)?;
+    }
+    let frame = stream.next_frame(timeout)?;
+    std::fs::write(file, &frame).with_context(|| format!("couldn't write {}", file.display()))?;
+    println!(
+        "Saved a {}x{} frame from {} to {}",
+        format.width,
+        format.height,
+        camera.name(),
+        file.display()
+    );
+    Ok(())
+}
+
+/// Parses a frame size such as `1920x1080`.
+fn parse_size(text: &str) -> Result<(u32, u32), String> {
+    let parsed = text
+        .split_once('x')
+        .and_then(|(width, height)| Some((width.parse().ok()?, height.parse().ok()?)));
+    parsed.ok_or_else(|| format!("{text:?} isn't a size like 1920x1080"))
 }
 
 fn open_capture_node(camera: &Camera) -> Result<VideoDevice> {

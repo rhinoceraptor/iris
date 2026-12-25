@@ -2,9 +2,11 @@
 
 mod controls;
 mod events;
+mod stream;
 
 pub use controls::{Control, ControlKind, MenuItem};
 pub use events::ControlEvent;
+pub use stream::{Format, PixelFormat, Stream};
 
 use std::ffi::CStr;
 use std::fs::{File, OpenOptions};

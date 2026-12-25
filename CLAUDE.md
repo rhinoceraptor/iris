@@ -292,9 +292,9 @@ Roughly in order, but pick what unblocks the most. Each stage ends usable.
       every XU selector's `GET_INFO`, `GET_LEN` and current value.
 - [x] Probe the Link 2C Pro and the C920. Record the results in
       `docs/devices/` and the descriptors in `tests/fixtures/`.
-- [ ] Hotplug: watch for cameras arriving and leaving (netlink uevents).
-      Written, in `device::hotplug` and `iris watch`, but not yet tried with
-      a real unplug and replug.
+- [x] Hotplug: watch for cameras arriving and leaving (netlink uevents),
+      in `device::hotplug` and `iris watch`. Tried with both cameras
+      unplugged and replugged.
 - [x] `iris list`, `iris controls`, `iris get`, `iris set` for standard
       controls.
 
@@ -312,7 +312,8 @@ Roughly in order, but pick what unblocks the most. Each stage ends usable.
 
 ### 3. Capture, preview and the GUI
 - [ ] Stream with format selection, holding the stream for backends that
-      need it.
+      need it. Basic mmap streaming is in `device::v4l2::Stream`, used by
+      `iris snapshot`.
 - [ ] MJPEG and YUYV decoding; measure 4K MJPEG.
 - [ ] GTK4 window: camera list, preview, control panels built from the
       control model.
