@@ -145,7 +145,7 @@ later move into a background service behind D-Bus without changing either.
 | Module | Job |
 |---|---|
 | `device/` | Find cameras (sysfs, hotplug through a netlink uevent socket), open V4L2 nodes, parse UVC descriptors from sysfs to find units by GUID, `UVCIOC_CTRL_QUERY`, hidraw |
-| `controls` | The generic control model below: one list per camera of standard and verified vendor controls, grouped, and a `Writer` thread that keeps only the newest value per control and spaces vendor writes |
+| `controls/` | The generic control model below: one list per camera of standard and verified vendor controls, grouped, and a `Writer` thread that keeps only the newest value per control, writes in the order asked, and spaces vendor writes. `controls::presentation` picks labels, the order within a group, units, and third-stop steps for ISO, shutter and exposure compensation by generic key |
 | `backend/` | `generic` (whatever V4L2 offers), `insta360`, `logitech`, `elgato`. Each is a table of vendor controls (unit GUID, selector, encoding, the models it's verified on) and forbidden selectors, with quirks such as write spacing and "only while streaming". All XU writes go through `backend::write`, which refuses forbidden selectors and lengths that disagree with `GET_LEN`. `iris set` refuses controls not verified on the camera's model without `--unverified` |
 | `capture` | Stream from a camera, choose formats, keep the stream open for backends that need it |
 | `decode` | MJPEG and YUYV to frames. Pure Rust (zune-jpeg) first |
