@@ -12,7 +12,7 @@
 
 pub mod presentation;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
@@ -513,8 +513,9 @@ struct Shared {
 
 #[derive(Default)]
 struct State {
-    /// The newest value asked for each control, by key.
-    pending: BTreeMap<String, (CameraControl, i64)>,
+    /// The newest value asked for each control, oldest request first, so
+    /// a mode is written before the settings that depend on it.
+    pending: VecDeque<(CameraControl, i64)>,
     stop: bool,
 }
 
@@ -560,9 +561,16 @@ impl Writer {
         // unwrap(): the lock is only poisoned if the writer thread panicked
         // while holding it, which would be a bug.
         let mut state = self.shared.state.lock().unwrap();
-        state
+        // A newer value for a control still waiting takes its place in the
+        // queue.
+        match state
             .pending
-            .insert(control.key.clone(), (control.clone(), value));
+            .iter_mut()
+            .find(|(waiting, _)| waiting.key == control.key)
+        {
+            Some(waiting) => waiting.1 = value,
+            None => state.pending.push_back((control.clone(), value)),
+        }
         self.shared.wake.notify_one();
     }
 }
@@ -592,17 +600,21 @@ fn write_loop(
                 if state.stop {
                     return;
                 }
-                if let Some(key) = state.pending.keys().next().cloned() {
-                    break state.pending.remove(&key).unwrap();
+                if let Some(next) = state.pending.pop_front() {
+                    break next;
                 }
                 state = shared.wake.wait(state).unwrap();
             }
         };
 
         let result = match &control.provider {
-            Provider::Standard(standard) => device
-                .set_control(standard.id, value as i32)
-                .with_context(|| format!("couldn't set {} on {}", control.key, camera.name())),
+            Provider::Standard(standard) => match device.set_control(standard.id, value as i32) {
+                // A saved focus distance while autofocus is on, say: the
+                // driver refuses it, and there's nothing to tell the user.
+                Err(_) if is_inactive_now(device, standard.id) => Ok(()),
+                result => result
+                    .with_context(|| format!("couldn't set {} on {}", control.key, camera.name())),
+            },
             Provider::Vendor {
                 backend,
                 control: vendor,
@@ -626,6 +638,15 @@ fn write_loop(
             },
         });
     }
+}
+
+/// Asks the driver whether a standard control is inactive at the moment.
+fn is_inactive_now(device: &VideoDevice, id: u32) -> bool {
+    device.controls().is_ok_and(|controls| {
+        controls
+            .iter()
+            .any(|control| control.id == id && control.is_inactive())
+    })
 }
 
 #[cfg(test)]
