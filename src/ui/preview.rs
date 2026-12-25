@@ -15,6 +15,7 @@ use relm4::gtk::{gdk, glib};
 use iris::decode::{self, Frame};
 use iris::device::v4l2::{PixelFormat, Stream, VideoDevice};
 use iris::output::pipewire::PipewireCamera;
+use iris::pipeline::{Pipeline, Settings};
 
 /// The frame size to stream at. The camera picks the nearest it has.
 const WIDTH: u32 = 1920;
@@ -36,6 +37,16 @@ pub struct Preview {
     thread: Option<JoinHandle<()>>,
 }
 
+/// How to run a preview.
+pub struct Options {
+    /// The virtual camera's name, as other apps show it.
+    pub description: String,
+    /// Whether to start with the virtual camera on.
+    pub virtual_camera: bool,
+    /// The software controls' settings, read for every frame.
+    pub software: Arc<Mutex<Settings>>,
+}
+
 /// What the window and the preview thread share.
 struct Shared {
     stop: AtomicBool,
@@ -53,29 +64,30 @@ pub enum Event {
     /// The virtual camera couldn't start, with the reason. The preview goes
     /// on without it.
     VirtualCameraFailed(String),
+    /// The GPU pipeline couldn't start, with the reason. Frames go on
+    /// without software effects.
+    PipelineFailed(String),
     /// Streaming stopped, with the reason.
     Failed(String),
 }
 
 impl Preview {
-    /// Starts streaming from `device` on a new thread, with the virtual
-    /// camera on or off. `description` names the virtual camera for users.
-    /// `notify` is called from the thread.
+    /// Starts streaming from `device` on a new thread. `notify` is called
+    /// from the thread.
     pub fn start(
         device: Arc<VideoDevice>,
-        description: String,
-        virtual_camera: bool,
+        options: Options,
         notify: impl Fn(Event) + Send + 'static,
     ) -> Preview {
         let shared = Arc::new(Shared {
             stop: AtomicBool::new(false),
-            virtual_camera: AtomicBool::new(virtual_camera),
+            virtual_camera: AtomicBool::new(options.virtual_camera),
             latest: Mutex::new(None),
         });
         let thread = {
             let shared = shared.clone();
             thread::spawn(move || {
-                if let Err(error) = stream_frames(&device, &description, &shared, &notify) {
+                if let Err(error) = stream_frames(&device, &options, &shared, &notify) {
                     notify(Event::Failed(format!("{error:#}")));
                 }
             })
@@ -112,13 +124,17 @@ impl Drop for Preview {
 
 fn stream_frames(
     device: &VideoDevice,
-    description: &str,
+    options: &Options,
     shared: &Shared,
     notify: &impl Fn(Event),
 ) -> anyhow::Result<()> {
     let mut stream = Stream::start(device, PixelFormat::MJPEG, WIDTH, HEIGHT)?;
     let format = stream.format();
-    let mut frame = Frame::default();
+    let mut decoded = Frame::default();
+    let mut processed = Frame::default();
+    // Made the first time a software control is changed. `None` inside
+    // means it couldn't start, so we don't try again.
+    let mut pipeline: Option<Option<Pipeline>> = None;
     let mut yuyv = Vec::new();
     let mut virtual_camera: Option<PipewireCamera> = None;
     // Set when starting the virtual camera failed, so we don't retry on every
@@ -138,20 +154,51 @@ fn stream_frames(
         last_frame = Instant::now();
         // A corrupt frame now and then is normal for MJPEG over USB, and
         // we've once seen a frame at the previous stream's size.
-        if decode::mjpeg(&data, &mut frame).is_err()
-            || frame.width != format.width
-            || frame.height != format.height
+        if decode::mjpeg(&data, &mut decoded).is_err()
+            || decoded.width != format.width
+            || decoded.height != format.height
         {
             continue;
         }
 
-        // Start or stop the virtual camera when the window asks.
+        // Run the pipeline only when a software control is in use.
+        let settings = *options.software.lock().unwrap();
+        let mut frame = &decoded;
+        if settings != Settings::default() {
+            let pipeline = pipeline.get_or_insert_with(|| match Pipeline::new() {
+                Ok(pipeline) => Some(pipeline),
+                Err(error) => {
+                    notify(Event::PipelineFailed(format!("{error:#}")));
+                    None
+                }
+            });
+            if let Some(pipeline) = pipeline {
+                match pipeline.process(&decoded, &settings, &mut processed) {
+                    Ok(()) => frame = &processed,
+                    Err(error) => bail!("the frame pipeline failed: {error:#}"),
+                }
+            }
+        }
+
+        // Start or stop the virtual camera when the window asks, and start it
+        // again if the frame size changed (9:16 switched on or off).
+        let size = (frame.width, frame.height);
+        if virtual_camera
+            .as_ref()
+            .is_some_and(|camera| camera.size() != size)
+        {
+            virtual_camera = None;
+        }
         if !shared.virtual_camera.load(Ordering::Relaxed) {
             virtual_camera = None;
             virtual_camera_failed = false;
         } else if virtual_camera.is_none() && !virtual_camera_failed {
-            match PipewireCamera::start(description, frame.width, frame.height, VIRTUAL_CAMERA_FPS)
-            {
+            match PipewireCamera::start(
+                &options.description,
+                frame.width,
+                frame.height,
+                VIRTUAL_CAMERA_FPS,
+            ) {
                 Ok(camera) => virtual_camera = Some(camera),
                 Err(error) => {
                     virtual_camera_failed = true;
@@ -160,7 +207,7 @@ fn stream_frames(
             }
         }
         if let Some(camera) = &virtual_camera {
-            decode::rgba_to_yuyv(&frame, &mut yuyv);
+            decode::rgba_to_yuyv(frame, &mut yuyv);
             camera.send_frame(yuyv.clone());
         }
 

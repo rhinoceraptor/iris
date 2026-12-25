@@ -15,6 +15,7 @@ use iris::controls::{CameraControl, WriteResult, Writer};
 use iris::device::hotplug::{self, HotplugMonitor};
 use iris::device::v4l2::VideoDevice;
 use iris::device::{self, Camera};
+use iris::pipeline;
 use iris::profiles::{self, Profile};
 
 use controls::ControlsPanel;
@@ -68,6 +69,8 @@ struct App {
 /// The selected camera, open, with its preview and controls.
 struct Session {
     device: Arc<VideoDevice>,
+    /// The software controls' settings, shared with the preview thread.
+    software: Arc<std::sync::Mutex<pipeline::Settings>>,
     camera: Camera,
     controls: Vec<CameraControl>,
     panel: ControlsPanel,
@@ -96,6 +99,8 @@ enum Message {
     /// The user switched the virtual camera on or off.
     VirtualCamera(bool),
     VirtualCameraFailed(String),
+    /// The GPU pipeline couldn't start, so software controls do nothing.
+    PipelineFailed(String),
     /// A video device was plugged in or unplugged.
     DevicesChanged,
     /// Time to list the cameras again; the number counts attempts.
@@ -310,6 +315,9 @@ impl SimpleComponent for App {
                 self.virtual_camera = false;
                 self.toast(&format!("The virtual camera couldn't start: {error}"));
             }
+            Message::PipelineFailed(error) => {
+                self.toast(&format!("iris's own effects are off: {error}"));
+            }
             Message::DevicesChanged => {
                 // A camera's nodes each send their own events; list the
                 // cameras once they've settled.
@@ -371,33 +379,41 @@ impl App {
             })
         };
         self.controls_holder.append(&panel.page);
+        let software = Arc::new(std::sync::Mutex::new(pipeline::Settings::default()));
         let writer = {
             let input = sender.input_sender().clone();
-            Writer::start(device.clone(), camera.clone(), move |result| {
-                input.emit(Message::Written(result));
-            })
+            Writer::start(
+                device.clone(),
+                camera.clone(),
+                software.clone(),
+                move |result| {
+                    input.emit(Message::Written(result));
+                },
+            )
         };
         let preview = {
             let input = sender.input_sender().clone();
             let description = format!("iris: {}", camera.name());
-            Preview::start(
-                device.clone(),
+            let options = preview::Options {
                 description,
-                self.virtual_camera,
-                move |event| {
-                    let message = match event {
-                        preview::Event::FrameReady => Message::FrameReady,
-                        preview::Event::VirtualCameraFailed(error) => {
-                            Message::VirtualCameraFailed(error)
-                        }
-                        preview::Event::Failed(error) => Message::PreviewFailed(error),
-                    };
-                    input.emit(message);
-                },
-            )
+                virtual_camera: self.virtual_camera,
+                software: software.clone(),
+            };
+            Preview::start(device.clone(), options, move |event| {
+                let message = match event {
+                    preview::Event::FrameReady => Message::FrameReady,
+                    preview::Event::VirtualCameraFailed(error) => {
+                        Message::VirtualCameraFailed(error)
+                    }
+                    preview::Event::PipelineFailed(error) => Message::PipelineFailed(error),
+                    preview::Event::Failed(error) => Message::PreviewFailed(error),
+                };
+                input.emit(message);
+            })
         };
         self.session = Some(Session {
             device,
+            software,
             camera,
             controls,
             panel,
@@ -557,10 +573,15 @@ impl App {
         {
             session.controls = controls;
         }
+        let software = *session.software.lock().unwrap();
         let values: Vec<Option<i64>> = session
             .controls
             .iter()
-            .map(|control| control.read(&session.device, &session.camera).ok())
+            .map(|control| {
+                control
+                    .read(&session.device, &session.camera, &software)
+                    .ok()
+            })
             .collect();
         session.panel.show(&session.controls, &values);
     }

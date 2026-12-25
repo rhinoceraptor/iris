@@ -65,6 +65,11 @@ impl PipewireCamera {
         }
     }
 
+    /// The frame size given to `start`.
+    pub fn size(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
     /// Sends one YUY2 frame, of the size given to `start`. If PipeWire hasn't
     /// taken the last frame yet, this one replaces it.
     pub fn send_frame(&self, yuyv: Vec<u8>) {

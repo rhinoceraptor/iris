@@ -6,6 +6,9 @@
 //! newest value for each control, and leaves each backend's write spacing
 //! between vendor writes. A slider dragged across its range therefore sends a
 //! handful of writes rather than hundreds.
+//!
+//! Software controls are settings of the frame pipeline, kept in a shared
+//! `pipeline::Settings`; the writer changes them at once.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Condvar, Mutex};
@@ -17,6 +20,7 @@ use anyhow::{Context, Result};
 use crate::backend::{self, Backend, ValueKind, VendorControl};
 use crate::device::Camera;
 use crate::device::v4l2::{self, ControlKind, VideoDevice};
+use crate::pipeline::{Aspect, Settings};
 
 /// One setting a camera offers.
 #[derive(Clone, Debug)]
@@ -41,6 +45,135 @@ pub enum Provider {
         backend: &'static Backend,
         control: &'static VendorControl,
     },
+    /// A setting of iris's own frame pipeline.
+    Software(SoftwareControl),
+}
+
+/// The pipeline settings offered as controls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SoftwareControl {
+    Zoom,
+    Pan,
+    Tilt,
+    Mirror,
+    Vertical,
+    Brightness,
+    Contrast,
+    Saturation,
+}
+
+impl SoftwareControl {
+    const ALL: [SoftwareControl; 8] = [
+        SoftwareControl::Zoom,
+        SoftwareControl::Pan,
+        SoftwareControl::Tilt,
+        SoftwareControl::Mirror,
+        SoftwareControl::Vertical,
+        SoftwareControl::Brightness,
+        SoftwareControl::Contrast,
+        SoftwareControl::Saturation,
+    ];
+
+    fn control(self) -> CameraControl {
+        let percent = |minimum, maximum| Kind::Range {
+            minimum,
+            maximum,
+            step: 1,
+        };
+        let (key, label, group, kind) = match self {
+            SoftwareControl::Zoom => (
+                "iris_zoom",
+                "Digital zoom (%, by iris)",
+                Group::Framing,
+                percent(100, 400),
+            ),
+            SoftwareControl::Pan => (
+                "iris_pan",
+                "Digital pan (%, by iris)",
+                Group::Framing,
+                percent(0, 100),
+            ),
+            SoftwareControl::Tilt => (
+                "iris_tilt",
+                "Digital tilt (%, by iris)",
+                Group::Framing,
+                percent(0, 100),
+            ),
+            SoftwareControl::Mirror => (
+                "iris_mirror",
+                "Mirror (by iris)",
+                Group::Framing,
+                Kind::Toggle,
+            ),
+            SoftwareControl::Vertical => (
+                "iris_vertical",
+                "Vertical 9:16 (by iris)",
+                Group::Framing,
+                Kind::Toggle,
+            ),
+            SoftwareControl::Brightness => (
+                "iris_brightness",
+                "Brightness (by iris)",
+                Group::Image,
+                percent(-100, 100),
+            ),
+            SoftwareControl::Contrast => (
+                "iris_contrast",
+                "Contrast (%, by iris)",
+                Group::Image,
+                percent(0, 200),
+            ),
+            SoftwareControl::Saturation => (
+                "iris_saturation",
+                "Saturation (%, by iris)",
+                Group::Image,
+                percent(0, 200),
+            ),
+        };
+        CameraControl {
+            key: key.to_string(),
+            label: label.to_string(),
+            group,
+            kind,
+            provider: Provider::Software(self),
+        }
+    }
+
+    /// Returns the control's value in `settings`.
+    pub fn get(self, settings: &Settings) -> i64 {
+        let percent = |value: f32| (value * 100.0).round() as i64;
+        match self {
+            SoftwareControl::Zoom => percent(settings.zoom),
+            SoftwareControl::Pan => percent(settings.center[0]),
+            SoftwareControl::Tilt => percent(settings.center[1]),
+            SoftwareControl::Mirror => i64::from(settings.mirror),
+            SoftwareControl::Vertical => i64::from(settings.aspect == Aspect::Vertical),
+            SoftwareControl::Brightness => percent(settings.brightness),
+            SoftwareControl::Contrast => percent(settings.contrast),
+            SoftwareControl::Saturation => percent(settings.saturation),
+        }
+    }
+
+    /// Sets the control's value in `settings`.
+    pub fn set(self, settings: &mut Settings, value: i64) {
+        let fraction = value as f32 / 100.0;
+        match self {
+            SoftwareControl::Zoom => settings.zoom = fraction.clamp(1.0, 4.0),
+            SoftwareControl::Pan => settings.center[0] = fraction.clamp(0.0, 1.0),
+            SoftwareControl::Tilt => settings.center[1] = fraction.clamp(0.0, 1.0),
+            SoftwareControl::Mirror => settings.mirror = value != 0,
+            SoftwareControl::Vertical => {
+                settings.aspect = if value != 0 {
+                    Aspect::Vertical
+                } else {
+                    Aspect::Source
+                }
+            }
+            SoftwareControl::Brightness => settings.brightness = fraction.clamp(-1.0, 1.0),
+            SoftwareControl::Contrast => settings.contrast = fraction.clamp(0.0, 2.0),
+            SoftwareControl::Saturation => settings.saturation = fraction.clamp(0.0, 2.0),
+        }
+    }
 }
 
 /// What values a control takes, independent of where it lives.
@@ -116,10 +249,10 @@ impl Group {
     }
 }
 
-/// Lists the controls a camera offers, standard ones first, then the vendor
-/// ones from its backend. Vendor controls not yet verified on this camera's
-/// model are left out, as are read only and write only controls and V4L2
-/// types we don't handle.
+/// Lists the controls a camera offers: standard ones first, then the vendor
+/// ones from its backend, then iris's software controls. Vendor controls not
+/// yet verified on this camera's model are left out, as are read only and
+/// write only controls and V4L2 types we don't handle.
 pub fn list(device: &VideoDevice, camera: &Camera) -> Result<Vec<CameraControl>> {
     let mut controls = Vec::new();
     for control in device.controls()? {
@@ -167,6 +300,7 @@ pub fn list(device: &VideoDevice, camera: &Camera) -> Result<Vec<CameraControl>>
             controls.push(vendor_control(backend, control));
         }
     }
+    controls.extend(SoftwareControl::ALL.map(SoftwareControl::control));
     Ok(controls)
 }
 
@@ -203,8 +337,9 @@ fn vendor_control(backend: &'static Backend, control: &'static VendorControl) ->
 }
 
 impl CameraControl {
-    /// Reads the control's current value from the camera.
-    pub fn read(&self, device: &VideoDevice, camera: &Camera) -> Result<i64> {
+    /// Reads the control's current value from the camera, or for a software
+    /// control from `software`.
+    pub fn read(&self, device: &VideoDevice, camera: &Camera, software: &Settings) -> Result<i64> {
         match &self.provider {
             Provider::Standard(standard) => {
                 let value = device.control(standard.id).with_context(|| {
@@ -213,6 +348,7 @@ impl CameraControl {
                 Ok(i64::from(value))
             }
             Provider::Vendor { control, .. } => backend::read(device, camera, control),
+            Provider::Software(control) => Ok(control.get(software)),
         }
     }
 
@@ -229,6 +365,7 @@ impl CameraControl {
                 Some(condition) => value_of(condition.key) != Some(condition.value),
                 None => false,
             },
+            Provider::Software(_) => false,
         }
     }
 }
@@ -263,6 +400,7 @@ fn sentence_case(text: &str) -> String {
 /// writes. Stops when dropped.
 pub struct Writer {
     shared: Arc<Shared>,
+    software: Arc<Mutex<Settings>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -286,11 +424,12 @@ pub enum WriteResult {
 }
 
 impl Writer {
-    /// Starts the writer thread. `report` is called from that thread after
-    /// each write.
+    /// Starts the writer thread. Software controls change `software`.
+    /// `report` is called from the thread after each write to the camera.
     pub fn start(
         device: Arc<VideoDevice>,
         camera: Camera,
+        software: Arc<Mutex<Settings>>,
         report: impl Fn(WriteResult) + Send + 'static,
     ) -> Writer {
         let shared = Arc::new(Shared {
@@ -303,13 +442,19 @@ impl Writer {
         };
         Writer {
             shared,
+            software,
             thread: Some(thread),
         }
     }
 
     /// Asks for `control` to be set to `value`, replacing any value still
-    /// waiting to be written for it.
+    /// waiting to be written for it. Software controls change at once.
     pub fn set(&self, control: &CameraControl, value: i64) {
+        if let Provider::Software(software) = control.provider {
+            // unwrap(): as for the writer's own lock below.
+            software.set(&mut self.software.lock().unwrap(), value);
+            return;
+        }
         // unwrap(): the lock is only poisoned if the writer thread panicked
         // while holding it, which would be a bug.
         let mut state = self.shared.state.lock().unwrap();
@@ -367,6 +512,8 @@ fn write_loop(
                 next_vendor_write.insert(backend.name, Instant::now() + backend.write_spacing);
                 result
             }
+            // `Writer::set` handles these without the thread.
+            Provider::Software(_) => continue,
         };
         let key = control.key;
         report(match result {
@@ -394,6 +541,30 @@ mod tests {
     #[test]
     fn sentence_case_keeps_acronyms() {
         assert_eq!(sentence_case("Auto ISO"), "Auto ISO");
+    }
+
+    #[test]
+    fn software_controls_round_trip_through_settings() {
+        let mut settings = Settings::default();
+        for control in SoftwareControl::ALL {
+            let CameraControl { kind, .. } = control.control();
+            let value = match kind {
+                Kind::Range { maximum, .. } => maximum,
+                Kind::Toggle => 1,
+                _ => panic!("{control:?} has an unexpected kind"),
+            };
+            control.set(&mut settings, value);
+            assert_eq!(control.get(&settings), value, "{control:?}");
+        }
+    }
+
+    #[test]
+    fn software_controls_read_the_defaults_as_no_change() {
+        let settings = Settings::default();
+        assert_eq!(SoftwareControl::Zoom.get(&settings), 100);
+        assert_eq!(SoftwareControl::Pan.get(&settings), 50);
+        assert_eq!(SoftwareControl::Contrast.get(&settings), 100);
+        assert_eq!(SoftwareControl::Mirror.get(&settings), 0);
     }
 
     #[test]

@@ -414,8 +414,11 @@ Roughly in order, but pick what unblocks the most. Each stage ends usable.
       loaded (see "Waiting for Jack"). Then a switch for it in the window.
 - [ ] wgpu pipeline: crop and digital zoom, colour adjustments, `.cube`
       LUTs, mirror, vertical 9:16. `pipeline` does all but LUTs in one
-      render pass, tested on the GPU (skipped where there's none); not yet
-      wired into the preview or outputs.
+      render pass, tested on the GPU (skipped where there's none). Its
+      settings are software controls (`iris_zoom`, `iris_mirror` and so
+      on) in the control model, saved in profiles, and the preview thread
+      runs frames through it, for the preview and the PipeWire camera, only
+      while one is changed from its default.
 - [x] PipeWire camera output: `output::pipewire`, a YUY2 Video/Source node
       with the Camera role, through `iris virtual --pipewire`. Checked on
       2026-12-24 by capturing it with GStreamer's `pipewiresrc`, from both
