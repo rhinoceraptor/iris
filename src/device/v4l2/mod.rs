@@ -1,5 +1,9 @@
 //! Video4Linux2 ioctls on a camera's `/dev/video*` node.
 
+mod controls;
+
+pub use controls::{Control, ControlKind, MenuItem};
+
 use std::ffi::CStr;
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -93,7 +97,7 @@ impl VideoDevice {
     }
 }
 
-fn c_string(bytes: &[u8]) -> String {
+pub(crate) fn c_string(bytes: &[u8]) -> String {
     match CStr::from_bytes_until_nul(bytes) {
         Ok(string) => string.to_string_lossy().into_owned(),
         Err(_) => String::from_utf8_lossy(bytes).into_owned(),

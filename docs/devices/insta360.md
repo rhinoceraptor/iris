@@ -45,8 +45,11 @@ kernel 6.18.68.
 - No exposure, gain, ISO or backlight control is exposed through standard UVC.
   Exposure, HDR, AI framing, gestures and the rest are only reachable through
   the XUs.
-- `power_line_frequency` reports a default of 3, past its menu's maximum of 2.
-  A firmware bug to work around when resetting controls to defaults.
+- `power_line_frequency` reads 3 and reports a default of 3, past its menu's
+  last item, 2. In UVC 1.5, 3 means "auto", so the camera is most likely on
+  automatic anti-flicker, which uvcvideo doesn't offer in the menu of a UVC
+  1.1 camera. Setting 0-2 should work; resetting controls to their defaults
+  must not send 3 back through V4L2.
 - The configuration also has a USB audio interface (the microphone) and a
   mass storage interface.
 - It runs at USB 2.0 speed (480 Mbit/s) on this machine, behind a hub.

@@ -1,9 +1,10 @@
 use std::process::ExitCode;
 
-use anyhow::Result;
+use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 
 use iris::device::uvc::Get;
+use iris::device::v4l2::{Control, ControlKind, VideoDevice};
 use iris::device::{self, Camera, NodeKind};
 use iris::probe::{self, SelectorReport};
 
@@ -19,6 +20,28 @@ struct Cli {
 enum Command {
     /// List the UVC cameras plugged in
     List,
+    /// Show a camera's standard controls and their values
+    Controls {
+        /// A device node such as /dev/video0, or a USB ID such as 2e1a:4c05.
+        /// Every camera if left out
+        camera: Option<String>,
+    },
+    /// Print the value of one of a camera's standard controls
+    Get {
+        /// A device node such as /dev/video0, or a USB ID such as 2e1a:4c05
+        camera: String,
+        /// The control's name as `iris controls` shows it, such as brightness
+        control: String,
+    },
+    /// Set standard controls, such as `iris set /dev/video0 brightness=60`
+    Set {
+        /// A device node such as /dev/video0, or a USB ID such as 2e1a:4c05
+        camera: String,
+        /// NAME=VALUE for each control. A menu takes an item's name or
+        /// number, a boolean on or off, and a button just its name
+        #[arg(required = true)]
+        settings: Vec<String>,
+    },
     /// Show what a camera's extension units say about each of their controls.
     /// Only reads from the camera
     Probe {
@@ -35,6 +58,9 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match cli.command {
         Command::List => list(),
+        Command::Controls { camera } => controls(camera.as_deref()),
+        Command::Get { camera, control } => get(&camera, &control),
+        Command::Set { camera, settings } => set(&camera, &settings),
         Command::Probe { camera, full } => probe(camera.as_deref(), full),
     };
     match result {
@@ -67,6 +93,186 @@ fn list() -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn controls(name: Option<&str>) -> Result<()> {
+    let cameras = match name {
+        Some(name) => vec![device::find_camera(name)?],
+        None => device::list_cameras()?,
+    };
+    for camera in cameras {
+        println!("{}", camera_heading(&camera));
+        let device = open_capture_node(&camera)?;
+        let controls = device.controls()?;
+        let width = controls.iter().map(|c| c.key().len()).max().unwrap_or(0);
+        for control in &controls {
+            let value = if control.is_write_only() {
+                "-".to_string()
+            } else {
+                match device.control(control.id) {
+                    Ok(value) => show_value(control, value),
+                    Err(error) => format!("({error})"),
+                }
+            };
+            let mut notes = describe(control);
+            if control.is_inactive() {
+                notes.push_str(" (inactive)");
+            }
+            if control.is_read_only() {
+                notes.push_str(" (read only)");
+            }
+            println!("  {:<width$}  {value:<8} {notes}", control.key());
+        }
+        println!();
+    }
+    Ok(())
+}
+
+fn get(name: &str, key: &str) -> Result<()> {
+    let camera = device::find_camera(name)?;
+    let device = open_capture_node(&camera)?;
+    let control = find_control(&device, key)?;
+    let value = device
+        .control(control.id)
+        .with_context(|| format!("couldn't read {key} from {}", camera.name()))?;
+    println!("{}", show_value(&control, value));
+    Ok(())
+}
+
+fn set(name: &str, settings: &[String]) -> Result<()> {
+    let camera = device::find_camera(name)?;
+    let device = open_capture_node(&camera)?;
+    for setting in settings {
+        let (key, text) = match setting.split_once('=') {
+            Some((key, text)) => (key, Some(text)),
+            None => (setting.as_str(), None),
+        };
+        let control = find_control(&device, key)?;
+        let value = parse_value(&control, text)?;
+        device
+            .set_control(control.id, value)
+            .with_context(|| format!("couldn't set {key} on {}", camera.name()))?;
+        if matches!(control.kind, ControlKind::Button) {
+            println!("{key}: pressed");
+            continue;
+        }
+        // The driver may clamp or round what we asked for, so show what the
+        // camera has now.
+        let now = device
+            .control(control.id)
+            .with_context(|| format!("couldn't read {key} back from {}", camera.name()))?;
+        println!("{key}: {}", show_value(&control, now));
+    }
+    Ok(())
+}
+
+fn open_capture_node(camera: &Camera) -> Result<VideoDevice> {
+    let Some(node) = camera.capture_node() else {
+        bail!("{} has no video capture node", camera.name());
+    };
+    VideoDevice::open(&node.path)
+}
+
+fn find_control(device: &VideoDevice, key: &str) -> Result<Control> {
+    let controls = device.controls()?;
+    match controls.into_iter().find(|control| control.key() == key) {
+        Some(control) => Ok(control),
+        None => bail!(
+            "{} has no control named {key:?}; `iris controls` lists them",
+            device.path().display()
+        ),
+    }
+}
+
+/// Describes a control's type and range, for `iris controls`.
+fn describe(control: &Control) -> String {
+    let default = show_value(control, control.default);
+    match &control.kind {
+        ControlKind::Integer {
+            minimum,
+            maximum,
+            step,
+        } => {
+            let step = if *step == 1 {
+                String::new()
+            } else {
+                format!(" in steps of {step}")
+            };
+            format!("integer {minimum} to {maximum}{step}, default {default}")
+        }
+        ControlKind::Boolean => format!("on or off, default {default}"),
+        ControlKind::Menu { items } | ControlKind::IntegerMenu { items } => {
+            let items: Vec<String> = items
+                .iter()
+                .map(|item| format!("{} {}", item.index, item.label))
+                .collect();
+            format!("menu ({}), default {default}", items.join(", "))
+        }
+        ControlKind::Button => "button".to_string(),
+        ControlKind::Other { v4l2_type } => format!("V4L2 type {v4l2_type}"),
+    }
+}
+
+fn show_value(control: &Control, value: i32) -> String {
+    match &control.kind {
+        ControlKind::Boolean => {
+            if value != 0 {
+                "on".to_string()
+            } else {
+                "off".to_string()
+            }
+        }
+        ControlKind::Menu { items } | ControlKind::IntegerMenu { items } => {
+            match items.iter().find(|item| item.index as i32 == value) {
+                Some(item) => item.label.clone(),
+                // The Insta360 Link 2C Pro's power line frequency default is
+                // past the end of its menu.
+                None => format!("{value} (not in the menu)"),
+            }
+        }
+        _ => value.to_string(),
+    }
+}
+
+/// Parses a value given on the command line for a control.
+fn parse_value(control: &Control, text: Option<&str>) -> Result<i32> {
+    let key = control.key();
+    let Some(text) = text else {
+        if matches!(control.kind, ControlKind::Button) {
+            return Ok(1);
+        }
+        bail!("{key} needs a value, as in {key}=VALUE");
+    };
+    match &control.kind {
+        ControlKind::Boolean => match text.to_ascii_lowercase().as_str() {
+            "on" | "true" | "yes" | "1" => Ok(1),
+            "off" | "false" | "no" | "0" => Ok(0),
+            _ => bail!("{key} is on or off, not {text:?}"),
+        },
+        ControlKind::Menu { items } | ControlKind::IntegerMenu { items } => {
+            let by_label = items
+                .iter()
+                .find(|item| item.label.eq_ignore_ascii_case(text));
+            let by_index = text
+                .parse::<u32>()
+                .ok()
+                .and_then(|index| items.iter().find(|item| item.index == index));
+            match by_label.or(by_index) {
+                Some(item) => Ok(item.index as i32),
+                None => {
+                    let labels: Vec<&str> = items.iter().map(|item| item.label.as_str()).collect();
+                    bail!(
+                        "{key} has no menu item {text:?}; it has {}",
+                        labels.join(", ")
+                    )
+                }
+            }
+        }
+        ControlKind::Button => Ok(1),
+        ControlKind::Integer { .. } | ControlKind::Other { .. } => text
+            .parse::<i32>()
+            .with_context(|| format!("{key} takes a whole number, not {text:?}")),
+    }
 }
 
 fn probe(name: Option<&str>, full: bool) -> Result<()> {

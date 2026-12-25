@@ -243,8 +243,8 @@ Cameras:
 - The Link 2C Pro sets all 32 bits of `bmControls` on each XU while claiming
   11 controls, so the descriptor doesn't say which selectors exist.
 - The Link 2C Pro exposes no exposure control through standard UVC; it's all
-  in the XUs. Its `power_line_frequency` default (3) is past its menu's
-  maximum (2).
+  in the XUs. Its `power_line_frequency` reads 3 (UVC 1.5's "auto"), past the
+  end of the 0-2 menu uvcvideo gives a UVC 1.1 camera.
 - The Link 2C Pro (firmware 2.00) answers `GET_INFO` and `GET_LEN` on all 32
   selectors of its three XUs, and unit 9's lengths match link2ctl's Link 2
   table exactly. Details in `docs/devices/insta360.md`.
@@ -280,13 +280,14 @@ Roughly in order, but pick what unblocks the most. Each stage ends usable.
 - [x] Find cameras through sysfs; tell capture nodes from metadata nodes;
       read VID, PID, serial and firmware.
 - [x] Parse UVC descriptors from sysfs, and find units by GUID.
-- [ ] V4L2 controls: list, get, set, control change events.
+- [x] V4L2 controls: list, get, set.
+- [ ] V4L2 control change events.
 - [x] `UVCIOC_CTRL_QUERY`, with the read only probe as `iris probe DEVICE`:
       every XU selector's `GET_INFO`, `GET_LEN` and current value.
 - [x] Probe the Link 2C Pro and the C920. Record the results in
       `docs/devices/` and the descriptors in `tests/fixtures/`.
 - [ ] Hotplug: watch for cameras arriving and leaving (netlink uevents).
-- [ ] `iris list`, `iris controls`, `iris get`, `iris set` for standard
+- [x] `iris list`, `iris controls`, `iris get`, `iris set` for standard
       controls.
 
 ### 2. The Insta360 backend
