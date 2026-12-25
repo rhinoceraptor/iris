@@ -123,6 +123,18 @@ Things that need a person in front of the camera, or a decision:
   `iris` open on a camera: unplug it (the window should say it was
   unplugged), plug it back in (the preview should come back, with your
   saved settings), and plug in the other camera (it should join the list).
+- Decision: may I probe Insta360 HDR and mirror by writing unit 9
+  selector 27 (`FUNC_ENABLE`, 2 bytes)? link2ctl names it but never writes
+  it, and open-360-link puts HDR and mirror in a bitmask on a differently
+  numbered selector, so nobody has documented writes to it on our
+  numbering. The plan: read it, toggle the camera's own HDR and mirror
+  from the Insta360 app on another machine if you have one (or not), and
+  look for the bit that changes; then write only that bit back and forth.
+  Until then iris offers mirror in software.
+- Decision: the segmentation model for background blur. The candidate is
+  MediaPipe's selfie segmentation (Apache-2.0, 256×256, about 250 KB),
+  run with tract. Ship the weights in the repository and package (simple,
+  works offline), or download them on first use?
 
 ## Architecture
 
