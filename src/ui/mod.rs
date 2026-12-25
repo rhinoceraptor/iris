@@ -59,7 +59,7 @@ struct App {
     profile_directory: Option<std::path::PathBuf>,
     /// Whether the PipeWire virtual camera is switched on. It follows the
     /// selected camera.
-    virtual_camera: bool,
+    virtual_camera: gtk::Switch,
     /// Holds the selected camera's controls panel.
     controls_holder: gtk::Box,
     toasts: adw::ToastOverlay,
@@ -158,13 +158,12 @@ impl SimpleComponent for App {
                         gtk::Label {
                             set_label: "Virtual camera",
                         },
-                        gtk::Switch {
+                        // Setting active on every preview frame interrupts GTK's click animation.
+                        #[local_ref]
+                        virtual_camera -> gtk::Switch {
                             set_valign: gtk::Align::Center,
-                            #[watch]
-                            set_active: model.virtual_camera,
-                            connect_state_set[sender] => move |_, on| {
-                                sender.input(Message::VirtualCamera(on));
-                                glib::Propagation::Proceed
+                            connect_active_notify[sender] => move |switch| {
+                                sender.input(Message::VirtualCamera(switch.is_active()));
                             },
                         },
                     },
@@ -233,7 +232,7 @@ impl SimpleComponent for App {
             camera_list: gtk::ListBox::new(),
             error,
             profile_directory: None,
-            virtual_camera: false,
+            virtual_camera: gtk::Switch::new(),
             session: None,
             frame: None,
             preview_error: None,
@@ -250,6 +249,7 @@ impl SimpleComponent for App {
         let controls_holder = model.controls_holder.clone();
         let toasts = model.toasts.clone();
         let camera_list = model.camera_list.clone();
+        let virtual_camera = model.virtual_camera.clone();
         let widgets = view_output!();
         model.fill_camera_list();
         model.watch_hotplug(&sender);
@@ -308,7 +308,6 @@ impl SimpleComponent for App {
                 self.refresh_controls();
             }
             Message::VirtualCamera(on) => {
-                self.virtual_camera = on;
                 let preview = self
                     .session
                     .as_ref()
@@ -318,7 +317,7 @@ impl SimpleComponent for App {
                 }
             }
             Message::VirtualCameraFailed(error) => {
-                self.virtual_camera = false;
+                self.virtual_camera.set_active(false);
                 self.toast(&format!("The virtual camera couldn't start: {error}"));
             }
             Message::PipelineFailed(error) => {
@@ -408,7 +407,7 @@ impl App {
             let description = format!("iris: {}", camera.name());
             let options = preview::Options {
                 description,
-                virtual_camera: self.virtual_camera,
+                virtual_camera: self.virtual_camera.is_active(),
                 software: software.clone(),
             };
             Preview::start(device.clone(), options, move |event| {
