@@ -1,2 +1,4 @@
 //! iris controls webcams and runs a virtual camera with framing, exposure,
 //! color and effects. See CLAUDE.md for the plan.
+
+pub mod device;
