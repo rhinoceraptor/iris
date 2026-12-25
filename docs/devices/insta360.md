@@ -129,6 +129,15 @@ frames:
   next stream. Not checked yet: whether they survive unplugging.
 - ISO 6400 wasn't tried with the lens uncovered; 4800 was the highest.
 
+### Gestures and noise reduction, written but not yet confirmed
+
+On 2026-12-24, firmware 2.00: unit 9 selectors 5 (gesture group mask) and 7
+(microphone noise reduction) match link2ctl's Link 2 table (one byte, get and
+set). They read `0e` and `01` out of the box. Writing 0 to each read back 0
+after the stream closed, and writing `0e` and 1 put them back. Whether the
+camera actually stops responding to gestures, or changes the microphone, is
+not checked yet, so both controls are unverified.
+
 ## What the vendor app and SDK offer
 
 Insta360's own SDK documentation (linked below) lists these for the Link

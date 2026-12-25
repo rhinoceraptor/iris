@@ -113,6 +113,26 @@ const CONTROLS: &[VendorControl] = &[
         active_when: None,
         verified_on: LINK_2C_PRO_FIRMWARE_2_00,
     },
+    VendorControl {
+        key: "gestures",
+        label: "Gesture control",
+        unit: UNIT_SETTINGS,
+        selector: 5,
+        // A mask of gesture groups. The Link 2 firmware keeps only bits 1 to
+        // 3 (link2ctl), so on is all three.
+        value: ValueKind::Switch { on: 0x0e },
+        active_when: None,
+        verified_on: &[],
+    },
+    VendorControl {
+        key: "noise_reduction",
+        label: "Microphone noise reduction",
+        unit: UNIT_SETTINGS,
+        selector: 7,
+        value: ValueKind::Switch { on: 1 },
+        active_when: None,
+        verified_on: &[],
+    },
 ];
 
 /// Selectors that other projects found switch the camera's USB mode, reset

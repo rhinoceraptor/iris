@@ -70,6 +70,9 @@ pub enum ValueKind {
     U16 { minimum: u16, maximum: u16 },
     /// A little-endian signed 16-bit integer in this range.
     I16 { minimum: i16, maximum: i16 },
+    /// One byte, `on` when on and zero when off. Any value other than zero
+    /// reads as on.
+    Switch { on: u8 },
 }
 
 /// A condition on another vendor control: its key, and the value it must
@@ -98,7 +101,7 @@ impl ValueKind {
     /// The control's length in bytes, which must match its `GET_LEN`.
     fn len(&self) -> u16 {
         match self {
-            ValueKind::Menu { .. } => 1,
+            ValueKind::Menu { .. } | ValueKind::Switch { .. } => 1,
             ValueKind::U16 { .. } => 2,
             ValueKind::I16 { .. } => 2,
         }
@@ -141,12 +144,18 @@ impl VendorControl {
                 }
                 Ok((value as i16).to_le_bytes().to_vec())
             }
+            ValueKind::Switch { on } => match value {
+                0 => Ok(vec![0]),
+                1 => Ok(vec![*on]),
+                _ => bail!("{} is 1 for on or 0 for off, not {value}", self.key),
+            },
         }
     }
 
     fn decode(&self, bytes: &[u8]) -> Result<i64> {
         match (&self.value, bytes) {
             (ValueKind::Menu { .. }, [byte]) => Ok(i64::from(*byte)),
+            (ValueKind::Switch { .. }, [byte]) => Ok(i64::from(*byte != 0)),
             (ValueKind::U16 { .. }, [low, high]) => {
                 Ok(i64::from(u16::from_le_bytes([*low, *high])))
             }

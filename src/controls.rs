@@ -74,6 +74,8 @@ pub enum Group {
     WhiteBalance,
     Focus,
     Framing,
+    AiFraming,
+    Audio,
     Other,
 }
 
@@ -85,6 +87,8 @@ impl Group {
             Group::WhiteBalance => "White balance",
             Group::Focus => "Focus",
             Group::Framing => "Framing",
+            Group::AiFraming => "AI framing",
+            Group::Audio => "Audio",
             Group::Other => "Other",
         }
     }
@@ -105,6 +109,8 @@ impl Group {
             _ if key.starts_with("pan") || key.starts_with("tilt") || key.starts_with("zoom") => {
                 Group::Framing
             }
+            "gestures" => Group::AiFraming,
+            "noise_reduction" => Group::Audio,
             _ => Group::Other,
         }
     }
@@ -185,6 +191,7 @@ fn vendor_control(backend: &'static Backend, control: &'static VendorControl) ->
             maximum: i64::from(*maximum),
             step: 1,
         },
+        ValueKind::Switch { .. } => Kind::Toggle,
     };
     CameraControl {
         key: control.key.to_string(),

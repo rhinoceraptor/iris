@@ -84,6 +84,17 @@ what their extension units say about themselves. The device research is in
 - When a change reaches a sensible commit point, stop and commit the change,
   with a short summary line.
 
+## Waiting for Jack
+
+Things that need a person in front of the camera, or a decision:
+
+- Insta360 `gestures` and `noise_reduction` (unit 9 selectors 5 and 7) store
+  and read back on the 2C Pro, but their effect isn't confirmed. To check:
+  `iris set 2e1a:4c05 gestures=off --unverified`, then try a palm gesture
+  (it should do nothing), then `gestures=on` and try again. For noise
+  reduction, record the camera's microphone with it on and off. If they
+  work, add `LINK_2C_PRO_FIRMWARE_2_00` to their `verified_on`.
+
 ## Architecture
 
 ```
@@ -343,7 +354,9 @@ Roughly in order, but pick what unblocks the most. Each stage ends usable.
 - [ ] HDR, white balance, colour filters, mirror.
 - [ ] Video modes, tracking speed and style, digital pan, tilt and zoom on the
       2C, presets.
-- [ ] Gestures, privacy mode, microphone modes, device status.
+- [ ] Gestures, privacy mode, microphone modes, device status. Gestures on
+      or off and noise reduction are written and read back, waiting on a
+      check of their effect (see "Waiting for Jack").
 - [ ] Each control verified on the 2C Pro before it's offered.
 
 ### 3. Capture, preview and the GUI
