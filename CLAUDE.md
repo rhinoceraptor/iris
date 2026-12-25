@@ -180,14 +180,16 @@ controls with a vendor-specific ID when nothing generic fits. Groups:
   maintained crate turns out to cover what we need, including
   `UVCIOC_CTRL_QUERY`.
 - **The GPU does the pixel work** through wgpu (Vulkan, falling back to GL).
-  Decoding starts on the CPU; hardware MJPEG decoding would mean VA-API,
-  which links C, so it's a question for later.
+  Decoding is on the CPU with zune-jpeg (`decode`), which is fast enough:
+  on the development machine (i7-14700KF) one thread decodes the Link 2C
+  Pro's 4K MJPEG in 8 ms on average (19 ms at worst), and 1080p in 3-4 ms,
+  measured 2026-12-24 with `cargo run --release --example decode-bench`.
+  Hardware decoding would mean VA-API, which links C, so it isn't needed.
+  Slower machines may still want MJPEG passed straight through to the
+  virtual camera when no effect is on.
 
 ### Open questions
 
-- Can zune-jpeg decode 4K MJPEG at 30 fps with room to spare? The Link 2C Pro
-  sends only MJPEG and H.264, so 4K effects depend on it. Measure early. If
-  no effect is on, MJPEG could pass straight through to the virtual camera.
 - Which segmentation and face models, after checking licences (MediaPipe's
   selfie segmentation is Apache-2.0; RobustVideoMatting is GPL-3.0, so no).
   Ship weights in the package or download them on first use?
@@ -363,7 +365,7 @@ Roughly in order, but pick what unblocks the most. Each stage ends usable.
 - [ ] Stream with format selection, holding the stream for backends that
       need it. Basic mmap streaming is in `device::v4l2::Stream`, used by
       `iris snapshot`.
-- [ ] MJPEG and YUYV decoding; measure 4K MJPEG.
+- [x] MJPEG and YUYV decoding; measure 4K MJPEG.
 - [x] GTK4 window: camera list, preview, control panels built from the
       control model. The preview is 720p MJPEG decoded by GTK's image loader
       on a thread (`ui::preview`); the panel is `ui::controls`.

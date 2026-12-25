@@ -3,5 +3,6 @@
 
 pub mod backend;
 pub mod controls;
+pub mod decode;
 pub mod device;
 pub mod probe;
