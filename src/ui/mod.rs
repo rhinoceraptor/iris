@@ -101,6 +101,8 @@ enum Message {
     VirtualCameraFailed(String),
     /// The GPU pipeline couldn't start, so software controls do nothing.
     PipelineFailed(String),
+    /// The chosen colour filter couldn't be loaded.
+    LutFailed(String),
     /// A video device was plugged in or unplugged.
     DevicesChanged,
     /// Time to list the cameras again; the number counts attempts.
@@ -318,6 +320,9 @@ impl SimpleComponent for App {
             Message::PipelineFailed(error) => {
                 self.toast(&format!("iris's own effects are off: {error}"));
             }
+            Message::LutFailed(error) => {
+                self.toast(&format!("The colour filter couldn't be loaded: {error}"));
+            }
             Message::DevicesChanged => {
                 // A camera's nodes each send their own events; list the
                 // cameras once they've settled.
@@ -406,6 +411,7 @@ impl App {
                         Message::VirtualCameraFailed(error)
                     }
                     preview::Event::PipelineFailed(error) => Message::PipelineFailed(error),
+                    preview::Event::LutFailed(error) => Message::LutFailed(error),
                     preview::Event::Failed(error) => Message::PreviewFailed(error),
                 };
                 input.emit(message);

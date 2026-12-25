@@ -4,11 +4,17 @@
 //! Frames go in and come out as RGBA in memory, so the pipeline sits between
 //! decoding and the outputs. Each frame is uploaded, drawn in one pass, and
 //! read back.
+//!
+//! A colour lookup table (`lut`), set with `Pipeline::set_lut`, is applied
+//! last.
+
+pub mod lut;
 
 use anyhow::{Context, Result, bail};
 use wgpu::util::DeviceExt;
 
 use crate::decode::Frame;
+use lut::Lut;
 
 /// What the pipeline does to each frame. The default changes nothing.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -27,6 +33,10 @@ pub struct Settings {
     pub contrast: f32,
     /// 1.0 changes nothing, 0.0 is greyscale.
     pub saturation: f32,
+    /// The chosen LUT file's `lut::LutFile::id`, or 0 for none. The
+    /// pipeline doesn't read this: whoever drives it loads the file and
+    /// passes it to `Pipeline::set_lut`.
+    pub lut: u32,
 }
 
 /// The shape of the output.
@@ -49,6 +59,7 @@ impl Default for Settings {
             brightness: 0.0,
             contrast: 1.0,
             saturation: 1.0,
+            lut: 0,
         }
     }
 }
@@ -94,10 +105,13 @@ struct Params {
     brightness: f32,
     contrast: f32,
     saturation: f32,
+    use_lut: f32,
+    lut_scale: f32,
+    lut_offset: f32,
 }
 
 impl Params {
-    fn as_bytes(&self) -> [u8; 32] {
+    fn as_bytes(&self) -> [u8; 48] {
         let values = [
             self.origin[0],
             self.origin[1],
@@ -107,8 +121,13 @@ impl Params {
             self.brightness,
             self.contrast,
             self.saturation,
+            self.use_lut,
+            self.lut_scale,
+            self.lut_offset,
+            // The shader's padding, since uniform blocks come in 16 bytes.
+            0.0,
         ];
-        let mut bytes = [0; 32];
+        let mut bytes = [0; 48];
         let (chunks, _) = bytes.as_chunks_mut::<4>();
         for (chunk, value) in chunks.iter_mut().zip(values) {
             chunk.copy_from_slice(&value.to_le_bytes());
@@ -138,6 +157,10 @@ pub struct Pipeline {
     sampler: wgpu::Sampler,
     params: wgpu::Buffer,
     targets: Option<Targets>,
+    lut_layout: wgpu::BindGroupLayout,
+    lut_bind_group: wgpu::BindGroup,
+    /// The size of the table set with `set_lut`, or `None` for none.
+    lut_size: Option<usize>,
     /// The adapter's name, such as "NVIDIA GeForce RTX 4070 SUPER".
     pub adapter_name: String,
 }
@@ -195,9 +218,22 @@ impl Pipeline {
                 },
             ],
         });
+        let lut_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("iris pipeline LUT"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D3,
+                    multisampled: false,
+                },
+                count: None,
+            }],
+        });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("iris pipeline"),
-            bind_group_layouts: &[Some(&bind_group_layout)],
+            bind_group_layouts: &[Some(&bind_group_layout), Some(&lut_layout)],
             ..Default::default()
         });
         let render_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -229,9 +265,12 @@ impl Pipeline {
         });
         let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("iris pipeline parameters"),
-            contents: &[0; 32],
+            contents: &[0; 48],
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
+        // A placeholder until a LUT is set, since the bind group needs a
+        // texture.
+        let lut_bind_group = make_lut_bind_group(&device, &queue, &lut_layout, &Lut::identity(2));
         Ok(Pipeline {
             device,
             queue,
@@ -240,8 +279,20 @@ impl Pipeline {
             sampler,
             params,
             targets: None,
+            lut_layout,
+            lut_bind_group,
+            lut_size: None,
             adapter_name,
         })
+    }
+
+    /// Sets the colour lookup table applied to every frame, or none.
+    pub fn set_lut(&mut self, lut: Option<&Lut>) {
+        if let Some(lut) = lut {
+            self.lut_bind_group =
+                make_lut_bind_group(&self.device, &self.queue, &self.lut_layout, lut);
+        }
+        self.lut_size = lut.map(|lut| lut.size);
     }
 
     /// Runs one frame through the pipeline, into `output`.
@@ -289,6 +340,12 @@ impl Pipeline {
             brightness: settings.brightness,
             contrast: settings.contrast,
             saturation: settings.saturation,
+            use_lut: if self.lut_size.is_some() { 1.0 } else { 0.0 },
+            // Sampling at 0 and 1 would land between texels at the edges.
+            lut_scale: self
+                .lut_size
+                .map_or(1.0, |size| (size - 1) as f32 / size as f32),
+            lut_offset: self.lut_size.map_or(0.0, |size| 0.5 / size as f32),
         };
         self.queue.write_buffer(&self.params, 0, &params.as_bytes());
 
@@ -310,6 +367,7 @@ impl Pipeline {
             });
             pass.set_pipeline(&self.render_pipeline);
             pass.set_bind_group(0, &targets.bind_group, &[]);
+            pass.set_bind_group(1, &self.lut_bind_group, &[]);
             pass.draw(0..3, 0..1);
         }
         encoder.copy_texture_to_buffer(
@@ -421,6 +479,60 @@ impl Pipeline {
             padded_row,
         }
     }
+}
+
+/// Uploads `lut` as a 3D texture, as half floats, which unlike 32-bit
+/// floats every GPU can filter.
+fn make_lut_bind_group(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    layout: &wgpu::BindGroupLayout,
+    lut: &Lut,
+) -> wgpu::BindGroup {
+    let size = lut.size as u32;
+    let extent = wgpu::Extent3d {
+        width: size,
+        height: size,
+        depth_or_array_layers: size,
+    };
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("iris pipeline LUT"),
+        size: extent,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D3,
+        format: wgpu::TextureFormat::Rgba16Float,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let mut bytes = Vec::with_capacity(lut.entries.len() * 8);
+    for [red, green, blue] in &lut.entries {
+        for value in [*red, *green, *blue, 1.0] {
+            bytes.extend_from_slice(&half::f16::from_f32(value).to_le_bytes());
+        }
+    }
+    // Red changes fastest in a `.cube` file, then green, then blue, which
+    // is x, y and z in the texture.
+    queue.write_texture(
+        texture.as_image_copy(),
+        &bytes,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(size * 8),
+            rows_per_image: Some(size),
+        },
+        extent,
+    );
+    let view = texture.create_view(&Default::default());
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("iris pipeline LUT"),
+        layout,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: wgpu::BindingResource::TextureView(&view),
+        }],
+    })
 }
 
 #[cfg(test)]

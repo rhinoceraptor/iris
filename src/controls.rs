@@ -20,7 +20,7 @@ use anyhow::{Context, Result};
 use crate::backend::{self, Backend, ValueKind, VendorControl};
 use crate::device::Camera;
 use crate::device::v4l2::{self, ControlKind, VideoDevice};
-use crate::pipeline::{Aspect, Settings};
+use crate::pipeline::{Aspect, Settings, lut};
 
 /// One setting a camera offers.
 #[derive(Clone, Debug)]
@@ -60,6 +60,8 @@ pub enum SoftwareControl {
     Brightness,
     Contrast,
     Saturation,
+    /// A colour lookup table from the user's LUT directory.
+    Lut,
 }
 
 impl SoftwareControl {
@@ -129,6 +131,8 @@ impl SoftwareControl {
                 Group::Image,
                 percent(0, 200),
             ),
+            // Not in `ALL`, since its items depend on the user's files.
+            SoftwareControl::Lut => panic!("the colour filter control comes from lut_control()"),
         };
         CameraControl {
             key: key.to_string(),
@@ -137,6 +141,33 @@ impl SoftwareControl {
             kind,
             provider: Provider::Software(self),
         }
+    }
+
+    /// Returns the colour filter control, a menu of the user's LUT files,
+    /// or `None` if they have none.
+    fn lut_control() -> Option<CameraControl> {
+        let directory = lut::directory().ok()?;
+        let files = lut::list(&directory);
+        if files.is_empty() {
+            return None;
+        }
+        let none = MenuItem {
+            value: 0,
+            label: "None".to_string(),
+        };
+        let items = files.into_iter().map(|file| MenuItem {
+            value: i64::from(file.id),
+            label: file.name,
+        });
+        Some(CameraControl {
+            key: "iris_lut".to_string(),
+            label: "Colour filter (by iris)".to_string(),
+            group: Group::Image,
+            kind: Kind::Menu {
+                items: std::iter::once(none).chain(items).collect(),
+            },
+            provider: Provider::Software(SoftwareControl::Lut),
+        })
     }
 
     /// Returns the control's value in `settings`.
@@ -151,6 +182,7 @@ impl SoftwareControl {
             SoftwareControl::Brightness => percent(settings.brightness),
             SoftwareControl::Contrast => percent(settings.contrast),
             SoftwareControl::Saturation => percent(settings.saturation),
+            SoftwareControl::Lut => i64::from(settings.lut),
         }
     }
 
@@ -172,6 +204,8 @@ impl SoftwareControl {
             SoftwareControl::Brightness => settings.brightness = fraction.clamp(-1.0, 1.0),
             SoftwareControl::Contrast => settings.contrast = fraction.clamp(0.0, 2.0),
             SoftwareControl::Saturation => settings.saturation = fraction.clamp(0.0, 2.0),
+            // An ID that isn't a u32 can't name a LUT file, so it means none.
+            SoftwareControl::Lut => settings.lut = u32::try_from(value).unwrap_or(0),
         }
     }
 }
@@ -301,6 +335,7 @@ pub fn list(device: &VideoDevice, camera: &Camera) -> Result<Vec<CameraControl>>
         }
     }
     controls.extend(SoftwareControl::ALL.map(SoftwareControl::control));
+    controls.extend(SoftwareControl::lut_control());
     Ok(controls)
 }
 

@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use anyhow::bail;
+use anyhow::{Context, bail};
 
 use relm4::gtk::prelude::*;
 use relm4::gtk::{gdk, glib};
@@ -15,7 +15,7 @@ use relm4::gtk::{gdk, glib};
 use iris::decode::{self, Frame};
 use iris::device::v4l2::{PixelFormat, Stream, VideoDevice};
 use iris::output::pipewire::PipewireCamera;
-use iris::pipeline::{Pipeline, Settings};
+use iris::pipeline::{Pipeline, Settings, lut};
 
 /// The frame size to stream at. The camera picks the nearest it has.
 const WIDTH: u32 = 1920;
@@ -67,6 +67,9 @@ pub enum Event {
     /// The GPU pipeline couldn't start, with the reason. Frames go on
     /// without software effects.
     PipelineFailed(String),
+    /// The chosen LUT file couldn't be loaded, with the reason. Frames go on
+    /// without it.
+    LutFailed(String),
     /// Streaming stopped, with the reason.
     Failed(String),
 }
@@ -135,6 +138,8 @@ fn stream_frames(
     // Made the first time a software control is changed. `None` inside
     // means it couldn't start, so we don't try again.
     let mut pipeline: Option<Option<Pipeline>> = None;
+    // The LUT file ID last given to the pipeline, whether or not it loaded.
+    let mut loaded_lut = 0;
     let mut yuyv = Vec::new();
     let mut virtual_camera: Option<PipewireCamera> = None;
     // Set when starting the virtual camera failed, so we don't retry on every
@@ -173,6 +178,16 @@ fn stream_frames(
                 }
             });
             if let Some(pipeline) = pipeline {
+                if settings.lut != loaded_lut {
+                    loaded_lut = settings.lut;
+                    match load_lut(settings.lut) {
+                        Ok(lut) => pipeline.set_lut(lut.as_ref()),
+                        Err(error) => {
+                            pipeline.set_lut(None);
+                            notify(Event::LutFailed(format!("{error:#}")));
+                        }
+                    }
+                }
                 match pipeline.process(&decoded, &settings, &mut processed) {
                     Ok(()) => frame = &processed,
                     Err(error) => bail!("the frame pipeline failed: {error:#}"),
@@ -229,4 +244,20 @@ fn stream_frames(
         }
     }
     Ok(())
+}
+
+/// Loads the LUT file with this ID, or none for 0.
+fn load_lut(id: u32) -> anyhow::Result<Option<lut::Lut>> {
+    if id == 0 {
+        return Ok(None);
+    }
+    let directory = lut::directory()?;
+    let file = lut::list(&directory)
+        .into_iter()
+        .find(|file| file.id == id)
+        .with_context(|| format!("it's no longer in {}", directory.display()))?;
+    let text = std::fs::read_to_string(&file.path)
+        .with_context(|| format!("couldn't read {}", file.path.display()))?;
+    let lut = lut::Lut::parse_cube(&text).with_context(|| file.path.display().to_string())?;
+    Ok(Some(lut))
 }

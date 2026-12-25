@@ -26,6 +26,11 @@ pub struct Profile {
 /// The directory profiles live in: `$XDG_CONFIG_HOME/iris/cameras`, or
 /// `~/.config/iris/cameras` when `XDG_CONFIG_HOME` isn't set.
 pub fn directory() -> Result<PathBuf> {
+    Ok(config_directory()?.join("cameras"))
+}
+
+/// Returns iris's configuration directory, `$XDG_CONFIG_HOME/iris`.
+pub fn config_directory() -> Result<PathBuf> {
     let config = match env::var_os("XDG_CONFIG_HOME") {
         Some(path) if !path.is_empty() => PathBuf::from(path),
         _ => {
@@ -33,7 +38,7 @@ pub fn directory() -> Result<PathBuf> {
             PathBuf::from(home).join(".config")
         }
     };
-    Ok(config.join("iris").join("cameras"))
+    Ok(config.join("iris"))
 }
 
 /// The profile file's name for a camera: its serial number if it reports

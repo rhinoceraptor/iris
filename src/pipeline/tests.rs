@@ -164,3 +164,38 @@ fn output_size_for_vertical_is_even() {
     assert_eq!(settings.output_size(1920, 1080), (606, 1080));
     assert_eq!(settings.output_size(1280, 720), (404, 720));
 }
+
+#[test]
+fn an_identity_lut_changes_nothing() {
+    let Some(mut pipeline) = pipeline() else {
+        return;
+    };
+    pipeline.set_lut(Some(&lut::Lut::identity(17)));
+    let output = run(&mut pipeline, Settings::default());
+    let input = quadrants();
+    for (got, want) in output.pixels.iter().zip(&input.pixels) {
+        assert!(got.abs_diff(*want) <= 2, "{got} {want}");
+    }
+}
+
+#[test]
+fn a_lut_maps_colours() {
+    let Some(mut pipeline) = pipeline() else {
+        return;
+    };
+    // Swaps red and blue.
+    let mut lut = lut::Lut::identity(2);
+    for entry in &mut lut.entries {
+        entry.swap(0, 2);
+    }
+    pipeline.set_lut(Some(&lut));
+    let output = run(&mut pipeline, Settings::default());
+    assert_eq!(pixel(&output, 8, 8), BLUE);
+    assert_eq!(pixel(&output, 8, 56), RED);
+    assert_eq!(pixel(&output, 56, 8), GREEN);
+
+    // And taking it away puts the colours back.
+    pipeline.set_lut(None);
+    let output = run(&mut pipeline, Settings::default());
+    assert_eq!(pixel(&output, 8, 8), RED);
+}

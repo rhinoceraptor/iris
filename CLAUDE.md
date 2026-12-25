@@ -150,7 +150,7 @@ later move into a background service behind D-Bus without changing either.
 | `backend/` | `generic` (whatever V4L2 offers), `insta360`, `logitech`, `elgato`. Each is a table of vendor controls (unit GUID, selector, encoding, the models it's verified on) and forbidden selectors, with quirks such as write spacing and "only while streaming". All XU writes go through `backend::write`, which refuses forbidden selectors and lengths that disagree with `GET_LEN`. `iris set` refuses controls not verified on the camera's model without `--unverified` |
 | `capture` | Stream from a camera, choose formats, keep the stream open for backends that need it |
 | `decode` | MJPEG and YUYV to frames. Pure Rust (zune-jpeg) first |
-| `pipeline/` | wgpu: one render pass for crop, digital zoom and pan, mirror, 9:16 and colour (brightness, contrast, saturation), on RGBA frames. LUT and blur stages later |
+| `pipeline/` | wgpu: one render pass for crop, digital zoom and pan, mirror, 9:16, colour (brightness, contrast, saturation) and a `.cube` LUT (`pipeline::lut`), on RGBA frames. A blur stage later |
 | `vision/` | Pure Rust inference: segmentation, face detection, the framing controller |
 | `output/` | `v4l2loopback` (`device::v4l2::Output` for now, used by `iris virtual`), `pipewire`, and frames for the preview |
 | `profiles` | Settings per camera as TOML in `$XDG_CONFIG_HOME/iris/cameras/`, named by serial number (or USB ID when the camera reports none, as the Link 2C Pro doesn't). A profile holds only the controls the user changed. The GUI applies it after the first frame, since Insta360 cameras ignore vendor writes until streaming |
@@ -412,13 +412,15 @@ Roughly in order, but pick what unblocks the most. Each stage ends usable.
 - [ ] v4l2loopback output, passthrough first. `device::v4l2::Output` and
       `iris virtual` pass MJPEG through; untested until v4l2loopback is
       loaded (see "Waiting for Jack"). Then a switch for it in the window.
-- [ ] wgpu pipeline: crop and digital zoom, colour adjustments, `.cube`
-      LUTs, mirror, vertical 9:16. `pipeline` does all but LUTs in one
-      render pass, tested on the GPU (skipped where there's none). Its
-      settings are software controls (`iris_zoom`, `iris_mirror` and so
-      on) in the control model, saved in profiles, and the preview thread
-      runs frames through it, for the preview and the PipeWire camera, only
-      while one is changed from its default.
+- [x] wgpu pipeline: crop and digital zoom, colour adjustments, `.cube`
+      LUTs, mirror, vertical 9:16, all in one render pass in `pipeline`,
+      tested on the GPU (skipped where there's none). Its settings are
+      software controls (`iris_zoom`, `iris_mirror`, `iris_lut` and so on)
+      in the control model, saved in profiles. The preview thread runs
+      frames through it, for the preview and the PipeWire camera, only
+      while one is changed from its default. LUTs are the `.cube` files in
+      `$XDG_CONFIG_HOME/iris/luts/`, offered as "Colour filter" when there
+      are any.
 - [x] PipeWire camera output: `output::pipewire`, a YUY2 Video/Source node
       with the Camera role, through `iris virtual --pipewire`. Checked on
       2026-12-24 by capturing it with GStreamer's `pipewiresrc`, from both
