@@ -185,7 +185,7 @@ fn describe_vendor(control: &VendorControl) -> String {
         ValueKind::I16 { minimum, maximum } => {
             format!("vendor integer {minimum} to {maximum}")
         }
-        ValueKind::Switch { .. } => "vendor on or off".to_string(),
+        ValueKind::Switch { .. } | ValueKind::Flag { .. } => "vendor on or off".to_string(),
     }
 }
 
@@ -198,7 +198,7 @@ fn show_vendor_value(control: &VendorControl, value: i64) -> String {
             }
         }
         ValueKind::U16 { .. } | ValueKind::I16 { .. } => value.to_string(),
-        ValueKind::Switch { .. } => {
+        ValueKind::Switch { .. } | ValueKind::Flag { .. } => {
             if value != 0 {
                 "on".to_string()
             } else {
@@ -236,11 +236,13 @@ fn parse_vendor_value(control: &VendorControl, text: Option<&str>) -> Result<i64
         ValueKind::U16 { .. } | ValueKind::I16 { .. } => text
             .parse::<i64>()
             .with_context(|| format!("{key} takes a whole number, not {text:?}")),
-        ValueKind::Switch { .. } => match text.to_ascii_lowercase().as_str() {
-            "on" | "true" | "yes" | "1" => Ok(1),
-            "off" | "false" | "no" | "0" => Ok(0),
-            _ => bail!("{key} is on or off, not {text:?}"),
-        },
+        ValueKind::Switch { .. } | ValueKind::Flag { .. } => {
+            match text.to_ascii_lowercase().as_str() {
+                "on" | "true" | "yes" | "1" => Ok(1),
+                "off" | "false" | "no" | "0" => Ok(0),
+                _ => bail!("{key} is on or off, not {text:?}"),
+            }
+        }
     }
 }
 

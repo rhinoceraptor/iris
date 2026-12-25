@@ -129,6 +129,23 @@ frames:
   next stream. Not checked yet: whether they survive unplugging.
 - ISO 6400 wasn't tried with the lens uncovered; 4800 was the highest.
 
+### Feature switches (unit 9 selector 27), checked by writing
+
+On 2026-12-24, firmware 2.00, with `iris set` while streaming: selector 27
+is the 16-bit little-endian feature bitmask that open-360-link reads and
+writes whole on hardware (selector `0x1b`), with its bit numbering. It read
+`c4 01` (HDR, keep settings at startup, single tap and auto tracking on).
+Checked on hardware:
+
+- Bit 3, mirror: the picture flips left to right, and back.
+- Bit 12, vertical flip: the picture turns upside down, and back.
+- Bit 2, HDR: with it on, the share of clipped highlights in a 720p frame
+  of the same scene fell from 2.2% to 0.9%, in two rounds of off and on.
+
+Each write read back as written, and the switches were left as found.
+Bits 5, 10 and 13 change the stream's resolution, and bit 11 puts the
+camera to sleep, so iris doesn't offer them.
+
 ### Gestures and noise reduction, written but not yet confirmed
 
 On 2026-12-24, firmware 2.00: unit 9 selectors 5 (gesture group mask) and 7
@@ -204,7 +221,7 @@ on most of these; where they differ, it's noted.
 | 24 | BIAS | 4 | Framing offset x, y |
 | 25 | ISO | 2 | schlarpc: pan/tilt speed on the first Link |
 | 26 | PANTILT_ABSOLUTE | 8 | Yaw, pitch, roll as int16 in 0.1° |
-| 27 | FUNC_ENABLE | 2 | Feature switches multiplexed by parameter |
+| 27 | FUNC_ENABLE | 2 | Feature switches, a u16 bitmask: 2 HDR, 3 mirror, 12 flip (checked on our 2C Pro; see above) |
 | 28 | VIDEO_RES | 10 | |
 | 29 | EXPOSURE_TIME_ABSOLUTE | 2 | Manual shutter |
 | 30 | AE_MODE | 1 | 1 manual, 2 auto |

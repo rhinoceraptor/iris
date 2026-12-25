@@ -360,7 +360,7 @@ fn vendor_control(backend: &'static Backend, control: &'static VendorControl) ->
             maximum: i64::from(*maximum),
             step: 1,
         },
-        ValueKind::Switch { .. } => Kind::Toggle,
+        ValueKind::Switch { .. } | ValueKind::Flag { .. } => Kind::Toggle,
     };
     CameraControl {
         key: control.key.to_string(),

@@ -133,6 +133,54 @@ const CONTROLS: &[VendorControl] = &[
         active_when: None,
         verified_on: &[],
     },
+    // Selector 27 is a 16-bit little-endian set of feature switches, read
+    // and written whole, as open-360-link found the vendor app doing on
+    // hardware (`EnableExtendFuncWork`). Its bits, from there: 0 AI zoom,
+    // 2 HDR, 3 mirror, 4 all gestures, 5 9:16, 6 keep settings at startup,
+    // 7 single tap tracking, 8 auto tracking, 9 smart adjustment, 10
+    // uncropped 9:16, 11 privacy sleep, 12 vertical flip, 13 low
+    // resolution, 14 tracking forbidden areas. 5, 10 and 13 change the
+    // stream's resolution, so they aren't offered.
+    VendorControl {
+        key: "hdr",
+        label: "HDR",
+        unit: UNIT_SETTINGS,
+        selector: 27,
+        value: ValueKind::Flag {
+            len: 2,
+            offset: 0,
+            mask: 1 << 2,
+        },
+        active_when: None,
+        verified_on: LINK_2C_PRO_FIRMWARE_2_00,
+    },
+    VendorControl {
+        key: "mirror",
+        label: "Mirror",
+        unit: UNIT_SETTINGS,
+        selector: 27,
+        value: ValueKind::Flag {
+            len: 2,
+            offset: 0,
+            mask: 1 << 3,
+        },
+        active_when: None,
+        verified_on: LINK_2C_PRO_FIRMWARE_2_00,
+    },
+    VendorControl {
+        key: "flip",
+        label: "Flip upside down",
+        unit: UNIT_SETTINGS,
+        selector: 27,
+        // Bit 12, in the second byte.
+        value: ValueKind::Flag {
+            len: 2,
+            offset: 1,
+            mask: 1 << 4,
+        },
+        active_when: None,
+        verified_on: LINK_2C_PRO_FIRMWARE_2_00,
+    },
 ];
 
 /// Selectors that other projects found switch the camera's USB mode, reset

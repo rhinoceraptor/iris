@@ -82,6 +82,10 @@ pub enum ValueKind {
         mask: u8,
         items: &'static [MenuItem],
     },
+    /// A switch held in the bits `mask` of byte `offset` of a `len`-byte
+    /// record: on when they're set. Writing reads the record first and
+    /// changes only those bits.
+    Flag { len: u16, offset: usize, mask: u8 },
 }
 
 /// A condition on another vendor control: its key, and the value it must
@@ -118,7 +122,7 @@ impl ValueKind {
     fn len(&self) -> u16 {
         match self {
             ValueKind::Menu { .. } | ValueKind::Switch { .. } => 1,
-            ValueKind::MenuBits { len, .. } => *len,
+            ValueKind::MenuBits { len, .. } | ValueKind::Flag { len, .. } => *len,
             ValueKind::U16 { .. } => 2,
             ValueKind::I16 { .. } => 2,
         }
@@ -188,6 +192,22 @@ impl VendorControl {
                 bytes[*offset] = (bytes[*offset] & !mask) | (item.value & mask);
                 Ok(bytes)
             }
+            ValueKind::Flag { len, offset, mask } => {
+                if current.len() != usize::from(*len) {
+                    bail!(
+                        "{} read back {} bytes, but it's {len} bytes long",
+                        self.key,
+                        current.len()
+                    );
+                }
+                let mut bytes = current.to_vec();
+                match value {
+                    0 => bytes[*offset] &= !mask,
+                    1 => bytes[*offset] |= mask,
+                    _ => bail!("{} is 1 for on or 0 for off, not {value}", self.key),
+                }
+                Ok(bytes)
+            }
         }
     }
 
@@ -201,6 +221,9 @@ impl VendorControl {
                 },
                 bytes,
             ) if bytes.len() == usize::from(*len) => Ok(i64::from(bytes[*offset] & mask)),
+            (ValueKind::Flag { len, offset, mask }, bytes) if bytes.len() == usize::from(*len) => {
+                Ok(i64::from(bytes[*offset] & mask == *mask))
+            }
             (ValueKind::U16 { .. }, [low, high]) => {
                 Ok(i64::from(u16::from_le_bytes([*low, *high])))
             }
@@ -281,7 +304,7 @@ pub fn write(
 
     // Kinds that change part of a record need the rest of it as it is now.
     let current = match control.value {
-        ValueKind::MenuBits { .. } => device
+        ValueKind::MenuBits { .. } | ValueKind::Flag { .. } => device
             .xu_get(unit, control.selector, Get::Current, camera_len)
             .with_context(|| format!("couldn't read {} from {}", control.key, camera.name()))?,
         _ => Vec::new(),
@@ -329,6 +352,31 @@ mod tests {
         assert_eq!(bytes, [0x01, 0xf0, 0x01, 0x00, 0x03]);
         assert_eq!(led_mode().decode(&bytes).unwrap(), 0);
         assert_eq!(led_mode().decode(&current).unwrap(), 3);
+    }
+
+    fn insta360_control(key: &str) -> &'static VendorControl {
+        insta360::BACKEND
+            .controls
+            .iter()
+            .find(|control| control.key == key)
+            .unwrap()
+    }
+
+    #[test]
+    fn flags_change_only_their_bit() {
+        // The Link 2C Pro's feature switches as they came: HDR (bit 2),
+        // startup settings (6) and tracking (7 and 8) on.
+        let current = [0xc4, 0x01];
+        let hdr = insta360_control("hdr");
+        let mirror = insta360_control("mirror");
+        let flip = insta360_control("flip");
+        assert_eq!(hdr.decode(&current).unwrap(), 1);
+        assert_eq!(mirror.decode(&current).unwrap(), 0);
+        assert_eq!(hdr.encode(0, &current).unwrap(), [0xc0, 0x01]);
+        assert_eq!(mirror.encode(1, &current).unwrap(), [0xcc, 0x01]);
+        assert_eq!(flip.encode(1, &current).unwrap(), [0xc4, 0x11]);
+        assert!(hdr.encode(2, &current).is_err());
+        assert!(hdr.encode(1, &[0xc4]).is_err());
     }
 
     #[test]
