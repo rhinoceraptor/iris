@@ -17,7 +17,7 @@ use iris::device::hotplug::{self, HotplugMonitor};
 use iris::device::v4l2::VideoDevice;
 use iris::device::{self, Camera};
 use iris::pipeline;
-use iris::profiles::{self, Profile};
+use iris::profiles::{self, Profile, Settings};
 
 use controls::ControlsPanel;
 use preview::Preview;
@@ -71,6 +71,13 @@ struct App {
     /// Whether the PipeWire virtual camera is switched on. It follows the
     /// selected camera.
     virtual_camera: gtk::Switch,
+    /// iris's own settings, such as whether the virtual camera is on.
+    settings: Settings,
+    /// Where `settings` are saved, or `None` if we couldn't work it out.
+    settings_path: Option<std::path::PathBuf>,
+    /// Set when the virtual camera failed and we turned the switch off, so
+    /// that turning it off isn't saved as the user's choice.
+    virtual_camera_failed: bool,
     /// Holds the selected camera's controls panel.
     controls_holder: gtk::Box,
     toasts: adw::ToastOverlay,
@@ -291,6 +298,9 @@ impl SimpleComponent for App {
             error,
             profile_directory: None,
             virtual_camera,
+            settings: Settings::default(),
+            settings_path: None,
+            virtual_camera_failed: false,
             session: None,
             frame: None,
             preview_error: None,
@@ -301,6 +311,7 @@ impl SimpleComponent for App {
             Ok(directory) => model.profile_directory = Some(directory),
             Err(error) => model.toast(&format!("Settings won't be saved: {error:#}")),
         }
+        model.load_settings();
         if let Some(index) = selected {
             model.select(index, &sender);
         }
@@ -408,6 +419,13 @@ impl SimpleComponent for App {
                 self.refresh_controls();
             }
             Message::VirtualCamera(on) => {
+                if std::mem::take(&mut self.virtual_camera_failed) && !on {
+                    // We turned the switch off ourselves; keep the user's
+                    // choice so the next launch tries again.
+                } else if on != self.settings.virtual_camera {
+                    self.settings.virtual_camera = on;
+                    self.save_settings();
+                }
                 let preview = self
                     .session
                     .as_ref()
@@ -417,6 +435,7 @@ impl SimpleComponent for App {
                 }
             }
             Message::VirtualCameraFailed(error) => {
+                self.virtual_camera_failed = self.virtual_camera.is_active();
                 self.virtual_camera.set_active(false);
                 self.toast(&format!("The virtual camera couldn't start: {error}"));
             }
@@ -704,6 +723,33 @@ impl App {
         if let Err(error) = session.profile.save(directory, &session.camera) {
             let message = format!("Couldn't save the settings: {error:#}");
             self.toast(&message);
+        }
+    }
+
+    /// Loads iris's own settings and shows them, before the first camera
+    /// opens so its preview starts with the virtual camera as it was.
+    fn load_settings(&mut self) {
+        let path = match Settings::path() {
+            Ok(path) => path,
+            Err(error) => {
+                self.toast(&format!("Settings won't be saved: {error:#}"));
+                return;
+            }
+        };
+        match Settings::load(&path) {
+            Ok(settings) => self.settings = settings,
+            Err(error) => self.toast(&format!("Couldn't load the settings: {error:#}")),
+        }
+        self.settings_path = Some(path);
+        self.virtual_camera.set_active(self.settings.virtual_camera);
+    }
+
+    fn save_settings(&self) {
+        let Some(path) = &self.settings_path else {
+            return;
+        };
+        if let Err(error) = self.settings.save(path) {
+            self.toast(&format!("Couldn't save the settings: {error:#}"));
         }
     }
 

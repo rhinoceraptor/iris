@@ -3,6 +3,10 @@
 //!
 //! A profile holds only the controls the user changed, by key, so everything
 //! else stays as the camera has it.
+//!
+//! Settings that belong to iris rather than to one camera, such as whether
+//! the virtual camera is on, are in [`Settings`], in
+//! `$XDG_CONFIG_HOME/iris/settings.toml`.
 
 use std::collections::BTreeMap;
 use std::env;
@@ -39,6 +43,56 @@ pub fn config_directory() -> Result<PathBuf> {
         }
     };
     Ok(config.join("iris"))
+}
+
+/// iris's own settings, kept between launches.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Settings {
+    /// Whether the window starts with the virtual camera on.
+    #[serde(default)]
+    pub virtual_camera: bool,
+}
+
+impl Settings {
+    /// Where the settings live: `$XDG_CONFIG_HOME/iris/settings.toml`.
+    pub fn path() -> Result<PathBuf> {
+        Ok(config_directory()?.join("settings.toml"))
+    }
+
+    /// Loads the settings from `path`, or the defaults if there's no file yet.
+    pub fn load(path: &Path) -> Result<Settings> {
+        let text = match fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok(Settings::default());
+            }
+            Err(error) => {
+                return Err(error).with_context(|| format!("couldn't read {}", path.display()));
+            }
+        };
+        toml::from_str(&text).with_context(|| format!("couldn't parse {}", path.display()))
+    }
+
+    /// Saves the settings to `path`, creating its directory if needed.
+    pub fn save(&self, path: &Path) -> Result<()> {
+        let mut text = String::from("# iris settings that apply to every camera.\n\n");
+        // unwrap(): a struct of booleans always serialises.
+        text.push_str(&toml::to_string(self).unwrap());
+        write_atomically(path, &text)
+    }
+}
+
+/// Writes a temporary file next to `path` and renames it over `path`, so a
+/// crash never leaves half a file.
+fn write_atomically(path: &Path, text: &str) -> Result<()> {
+    if let Some(directory) = path.parent() {
+        fs::create_dir_all(directory)
+            .with_context(|| format!("couldn't create {}", directory.display()))?;
+    }
+    let temporary = path.with_extension("toml.tmp");
+    fs::write(&temporary, text)
+        .with_context(|| format!("couldn't write {}", temporary.display()))?;
+    fs::rename(&temporary, path).with_context(|| format!("couldn't replace {}", path.display()))
 }
 
 /// The profile file's name for a camera: its serial number if it reports
@@ -83,8 +137,6 @@ impl Profile {
 
     /// Saves the camera's profile in `directory`, creating it if needed.
     pub fn save(&self, directory: &Path, camera: &Camera) -> Result<()> {
-        fs::create_dir_all(directory)
-            .with_context(|| format!("couldn't create {}", directory.display()))?;
         let path = directory.join(file_name(camera));
         let mut text = format!(
             "# iris settings for the {} ({}), applied whenever iris opens it.\n\n",
@@ -93,13 +145,7 @@ impl Profile {
         );
         // unwrap(): a map of strings to integers always serialises.
         text.push_str(&toml::to_string(self).unwrap());
-        // Write a temporary file and rename it, so a crash never leaves half
-        // a profile.
-        let temporary = path.with_extension("toml.tmp");
-        fs::write(&temporary, text)
-            .with_context(|| format!("couldn't write {}", temporary.display()))?;
-        fs::rename(&temporary, &path)
-            .with_context(|| format!("couldn't replace {}", path.display()))
+        write_atomically(&path, &text)
     }
 
     /// Asks `writer` to apply the profile's values, in the order of
@@ -175,5 +221,18 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let profile = Profile::load(directory.path(), &camera(None)).unwrap();
         assert!(profile.controls.is_empty());
+    }
+
+    #[test]
+    fn saved_settings_load_back() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("iris").join("settings.toml");
+        assert_eq!(Settings::load(&path).unwrap(), Settings::default());
+
+        let settings = Settings {
+            virtual_camera: true,
+        };
+        settings.save(&path).unwrap();
+        assert_eq!(Settings::load(&path).unwrap(), settings);
     }
 }

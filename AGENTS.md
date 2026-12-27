@@ -152,7 +152,7 @@ later move into a background service behind D-Bus without changing either.
 | `pipeline/` | wgpu: one render pass for crop, digital zoom and pan, mirror, 9:16, colour (brightness, contrast, saturation) and a `.cube` LUT (`pipeline::lut`), on RGBA frames. A blur stage later |
 | `vision/` | Pure Rust inference: segmentation, face detection, the framing controller |
 | `output/` | `v4l2loopback` (`device::v4l2::Output` for now, used by `iris virtual`), `pipewire`, and frames for the preview |
-| `profiles` | Settings per camera as TOML in `$XDG_CONFIG_HOME/iris/cameras/`, named by serial number (or USB ID when the camera reports none, as the Link 2C Pro doesn't). A profile holds only the controls the user changed. The GUI applies it after the first frame, since Insta360 cameras ignore vendor writes until streaming |
+| `profiles` | Settings per camera as TOML in `$XDG_CONFIG_HOME/iris/cameras/`, named by serial number (or USB ID when the camera reports none, as the Link 2C Pro doesn't). A profile holds only the controls the user changed. The GUI applies it after the first frame, since Insta360 cameras ignore vendor writes until streaming. Settings for iris as a whole, such as whether the virtual camera is on, are `profiles::Settings` in `$XDG_CONFIG_HOME/iris/settings.toml` |
 | `protocol` | Commands and events between the engine and its clients |
 | `ui/` | In the binary, not the library, so the library never links GTK: GTK4 and libadwaita, with relm4. `iris` with no command opens it |
 | `probe` | The read only probe of every extension unit selector, behind `iris probe` |
