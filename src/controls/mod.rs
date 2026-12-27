@@ -264,8 +264,7 @@ pub struct MenuItem {
     pub label: String,
 }
 
-/// The groups from the control model in CLAUDE.md, in the order the GUI shows
-/// them.
+/// The groups from the control model, in the order the GUI shows them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Group {
     Image,
@@ -275,7 +274,6 @@ pub enum Group {
     Framing,
     AiFraming,
     Audio,
-    /// iris's own adjustments to the picture, after the camera.
     Software,
     Effects,
     Other,
@@ -292,7 +290,7 @@ impl Group {
             Group::AiFraming => "AI framing",
             Group::Effects => "Effects",
             Group::Audio => "Audio",
-            Group::Software => "Adjustments by iris",
+            Group::Software => "Software Adjustments",
             Group::Other => "Other",
         }
     }
@@ -300,10 +298,6 @@ impl Group {
     /// A line to show under the group's title, if it needs one.
     pub fn description(self) -> Option<&'static str> {
         match self {
-            Group::Software => Some(
-                "Applied to the picture after the camera, in the preview and the virtual camera",
-            ),
-            Group::Effects => Some("Done by iris, in the preview and the virtual camera"),
             _ => None,
         }
     }
