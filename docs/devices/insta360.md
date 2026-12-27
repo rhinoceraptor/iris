@@ -129,6 +129,34 @@ frames:
   next stream. Not checked yet: whether they survive unplugging.
 - ISO 6400 wasn't tried with the lens uncovered; 4800 was the highest.
 
+### Priority exposure modes, checked by writing
+
+On 2026-12-27, firmware 2.00, while streaming. Selector 30's 1 and 2 are
+UVC's `CT_AE_MODE` values for manual and auto, and the firmware follows
+UVC for the other two as well. Nobody had documented them for Insta360;
+Jack agreed to trying them.
+
+- 4, shutter priority: reads back 4. Set from manual at 1/60 and ISO 800,
+  the shutter stayed at 1/60 while ISO rose to about 1100 and brightness
+  came back to auto's level. At 1/250 ISO ran to its 6400 ceiling in a
+  dim room.
+- 8, which UVC calls aperture priority: with a fixed aperture it holds
+  the ISO and the camera picks the shutter. At ISO 800 the shutter went to
+  1/47-1/50, at 3200 to about 1/110, and at 400 it stopped at 1/30, the
+  frame rate.
+- In either mode, writes to the held value (shutter in 4, ISO in 8) are
+  accepted but ignored. Writing it in manual and then the priority mode
+  again works every time, and the camera keeps it. Writing the mode again
+  after the value doesn't help.
+- Writes sent straight after `VIDIOC_STREAMON`, before the first frame,
+  can be lost: a shutter speed written through manual didn't stick, while
+  the mode did. After one frame they all took.
+- Exposure compensation at -2 EV in ISO priority made no clear difference
+  within two seconds. Whether compensation acts in manual or the priority
+  modes is still to check, with the room lit.
+
+The camera was left in auto, as found.
+
 ### Feature switches (unit 9 selector 27), checked by writing
 
 On 2026-12-24, firmware 2.00, with `iris set` while streaming: selector 27

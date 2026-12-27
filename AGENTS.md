@@ -358,6 +358,8 @@ Cameras:
   a bug.
 - Insta360 cameras ignore XU writes unless streaming, drop writes less than
   about 50 ms apart, and have hung on rapid repeated mode writes.
+- The Link 2C Pro can lose XU writes sent before the first frame of a
+  stream, so `iris set` and the GUI wait for one.
 - The C920's six XUs don't show up as V4L2 controls on kernel 6.18. A 2026
   patch series moves uvcdynctrl's Logitech mappings into `uvcvideo`, so this
   depends on the kernel version.
@@ -401,6 +403,10 @@ Roughly in order, but pick what unblocks the most. Each stage ends usable.
 - [x] Exposure mode, ISO and shutter, verified on the 2C Pro (firmware
       2.00), through `iris set` with `backend::insta360`.
 - [x] Exposure compensation (hundredths of an EV), verified the same way.
+- [x] Shutter priority and ISO priority (exposure modes 4 and 8), verified
+      on the 2C Pro (firmware 2.00). The held value is written through
+      manual (`VendorControl::write_via`), since the camera ignores it in
+      those modes.
 - [ ] HDR, white balance, colour filters, mirror. HDR, mirror and
       vertical flip (unit 9 selector 27, a bitmask) are verified on the 2C
       Pro; white balance is standard UVC on it. Colour filters are left.

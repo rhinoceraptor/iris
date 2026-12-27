@@ -70,6 +70,10 @@ pub struct VendorControl {
     /// A condition on another control for this one to have any effect, such
     /// as manual exposure for ISO.
     pub active_when: Option<ActiveWhen>,
+    /// The camera only takes a new value for this control while another
+    /// control has a certain value; when it's active but that control has
+    /// another value, `write` switches it over for the write and back.
+    pub write_via: Option<WriteVia>,
     /// The product IDs and firmware versions this control has been checked
     /// on, by writing it and seeing the camera do what we expected.
     pub verified_on: &'static [Verified],
@@ -194,12 +198,25 @@ fn percent_to_u16(percent: i64) -> Result<u16> {
     Ok(((percent * 65535 + 50) / 100) as u16)
 }
 
+/// A control of the same backend, and the value it must have while this
+/// control is written.
+#[derive(Debug)]
+pub struct WriteVia {
+    pub key: &'static str,
+    pub value: i64,
+}
+
 /// A condition on another of the camera's controls, standard or vendor,
 /// named by key.
 #[derive(Debug)]
 pub enum ActiveWhen {
     /// The control must have this value.
     Equals { key: &'static str, value: i64 },
+    /// The control must have one of these values.
+    OneOf {
+        key: &'static str,
+        values: &'static [i64],
+    },
     /// The control must be above this value.
     Above { key: &'static str, value: i64 },
 }
@@ -210,6 +227,9 @@ impl ActiveWhen {
     pub fn holds(&self, value_of: impl Fn(&str) -> Option<i64>) -> bool {
         match *self {
             ActiveWhen::Equals { key, value } => value_of(key) == Some(value),
+            ActiveWhen::OneOf { key, values } => {
+                value_of(key).is_some_and(|now| values.contains(&now))
+            }
             ActiveWhen::Above { key, value } => value_of(key).is_some_and(|now| now > value),
         }
     }
@@ -401,7 +421,48 @@ fn read_crop_state(
 /// Writes a vendor control, after checking that the selector isn't forbidden
 /// and that the camera agrees about its length. Doesn't check whether the
 /// control is verified on this camera; callers decide that.
+///
+/// A control with `write_via` may take three writes, spaced as the backend
+/// asks: the other control to the value it needs, this one, and the other
+/// back to what it was.
 pub fn write(
+    device: &VideoDevice,
+    camera: &Camera,
+    backend: &Backend,
+    control: &VendorControl,
+    value: i64,
+) -> Result<()> {
+    let Some(via) = &control.write_via else {
+        return write_one(device, camera, backend, control, value);
+    };
+    let Some(other) = backend.controls.iter().find(|other| other.key == via.key) else {
+        bail!(
+            "{} is written through {}, which {} doesn't have",
+            control.key,
+            via.key,
+            backend.name
+        );
+    };
+    let was = read(device, camera, other)?;
+    // While the control is inactive (ISO in automatic exposure, say) the
+    // camera ignores it either way, so don't switch modes for nothing.
+    let active = control
+        .active_when
+        .as_ref()
+        .is_none_or(|condition| condition.holds(|key| (key == via.key).then_some(was)));
+    if was == via.value || !active {
+        return write_one(device, camera, backend, control, value);
+    }
+    write_one(device, camera, backend, other, via.value)?;
+    std::thread::sleep(backend.write_spacing);
+    let result = write_one(device, camera, backend, control, value);
+    std::thread::sleep(backend.write_spacing);
+    // Put the other control back even if this write failed.
+    write_one(device, camera, backend, other, was)?;
+    result
+}
+
+fn write_one(
     device: &VideoDevice,
     camera: &Camera,
     backend: &Backend,
@@ -570,6 +631,43 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn write_via_names_a_menu_item_of_another_control() {
+        for backend in BACKENDS {
+            for control in backend.controls {
+                let Some(via) = &control.write_via else {
+                    continue;
+                };
+                let other = backend
+                    .controls
+                    .iter()
+                    .find(|other| other.key == via.key)
+                    .unwrap_or_else(|| panic!("{} has no control {}", backend.name, via.key));
+                assert!(
+                    other.write_via.is_none(),
+                    "{} writes via {}",
+                    other.key,
+                    via.key
+                );
+                let ValueKind::Menu { items } = &other.value else {
+                    panic!("{} should be a menu", other.key);
+                };
+                assert!(items.iter().any(|item| i64::from(item.value) == via.value));
+            }
+        }
+    }
+
+    #[test]
+    fn one_of_holds_for_each_listed_value() {
+        let condition = ActiveWhen::OneOf {
+            key: "exposure_mode",
+            values: &[1, 8],
+        };
+        assert!(condition.holds(|_| Some(8)));
+        assert!(!condition.holds(|_| Some(2)));
+        assert!(!condition.holds(|_| None));
     }
 
     #[test]

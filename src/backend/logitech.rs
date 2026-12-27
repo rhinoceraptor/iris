@@ -67,6 +67,7 @@ const CONTROLS: &[VendorControl] = &[VendorControl {
         ],
     },
     active_when: None,
+    write_via: None,
     verified_on: &[],
 }];
 

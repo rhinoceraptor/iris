@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use super::{
     ActiveWhen, Backend, CropAxis, CropState, Forbidden, IgnoredStandard, MenuItem, ValueKind,
-    VendorControl, Verified,
+    VendorControl, Verified, WriteVia,
 };
 use crate::device::descriptors::Guid;
 
@@ -60,9 +60,22 @@ const LINK_2C_PRO_FIRMWARE_2_00: &[Verified] = &[Verified {
     date: "2026-12-24",
 }];
 
-/// ISO and shutter only take effect in manual exposure (checked on the Link
-/// 2C Pro, firmware 2.00).
-const MANUAL_EXPOSURE: ActiveWhen = ActiveWhen::Equals {
+/// ISO is set by hand in manual exposure and ISO priority, and the shutter
+/// in manual and shutter priority; otherwise the camera chooses them
+/// (checked on the Link 2C Pro, firmware 2.00).
+const ISO_BY_HAND: ActiveWhen = ActiveWhen::OneOf {
+    key: "exposure_mode",
+    values: &[1, 8],
+};
+const SHUTTER_BY_HAND: ActiveWhen = ActiveWhen::OneOf {
+    key: "exposure_mode",
+    values: &[1, 4],
+};
+
+/// In the priority modes the camera ignores writes to the value it holds;
+/// it takes them in manual, and keeps them when the mode goes back (checked
+/// on the Link 2C Pro, firmware 2.00).
+const IN_MANUAL: WriteVia = WriteVia {
     key: "exposure_mode",
     value: 1,
 };
@@ -107,9 +120,20 @@ const CONTROLS: &[VendorControl] = &[
                     value: 2,
                     label: "auto",
                 },
+                // UVC's numbers for these, which the firmware follows. With
+                // a fixed aperture, UVC's aperture priority holds the ISO.
+                MenuItem {
+                    value: 4,
+                    label: "shutter priority",
+                },
+                MenuItem {
+                    value: 8,
+                    label: "ISO priority",
+                },
             ],
         },
         active_when: None,
+        write_via: None,
         verified_on: LINK_2C_PRO_FIRMWARE_2_00,
     },
     VendorControl {
@@ -123,7 +147,8 @@ const CONTROLS: &[VendorControl] = &[
             minimum: 100,
             maximum: 6400,
         },
-        active_when: Some(MANUAL_EXPOSURE),
+        active_when: Some(ISO_BY_HAND),
+        write_via: Some(IN_MANUAL),
         verified_on: LINK_2C_PRO_FIRMWARE_2_00,
     },
     VendorControl {
@@ -137,7 +162,8 @@ const CONTROLS: &[VendorControl] = &[
             minimum: 25,
             maximum: 8000,
         },
-        active_when: Some(MANUAL_EXPOSURE),
+        active_when: Some(SHUTTER_BY_HAND),
+        write_via: Some(IN_MANUAL),
         verified_on: LINK_2C_PRO_FIRMWARE_2_00,
     },
     VendorControl {
@@ -152,6 +178,7 @@ const CONTROLS: &[VendorControl] = &[
             maximum: 300,
         },
         active_when: None,
+        write_via: None,
         verified_on: LINK_2C_PRO_FIRMWARE_2_00,
     },
     VendorControl {
@@ -163,6 +190,7 @@ const CONTROLS: &[VendorControl] = &[
         // 3 (link2ctl), so on is all three.
         value: ValueKind::Switch { on: 0x0e },
         active_when: None,
+        write_via: None,
         verified_on: &[],
     },
     VendorControl {
@@ -172,6 +200,7 @@ const CONTROLS: &[VendorControl] = &[
         selector: 7,
         value: ValueKind::Switch { on: 1 },
         active_when: None,
+        write_via: None,
         verified_on: &[],
     },
     // Selector 27 is a 16-bit little-endian set of feature switches, read
@@ -193,6 +222,7 @@ const CONTROLS: &[VendorControl] = &[
             mask: 1 << 2,
         },
         active_when: None,
+        write_via: None,
         verified_on: LINK_2C_PRO_FIRMWARE_2_00,
     },
     VendorControl {
@@ -206,6 +236,7 @@ const CONTROLS: &[VendorControl] = &[
             mask: 1 << 3,
         },
         active_when: None,
+        write_via: None,
         verified_on: LINK_2C_PRO_FIRMWARE_2_00,
     },
     VendorControl {
@@ -220,6 +251,7 @@ const CONTROLS: &[VendorControl] = &[
             mask: 1 << 4,
         },
         active_when: None,
+        write_via: None,
         verified_on: LINK_2C_PRO_FIRMWARE_2_00,
     },
     VendorControl {
@@ -232,6 +264,7 @@ const CONTROLS: &[VendorControl] = &[
             state: &HOST_PTZ,
         },
         active_when: Some(ZOOMED_IN),
+        write_via: None,
         verified_on: LINK_2C_PRO_FIRMWARE_2_00,
     },
     VendorControl {
@@ -244,6 +277,7 @@ const CONTROLS: &[VendorControl] = &[
             state: &HOST_PTZ,
         },
         active_when: Some(ZOOMED_IN),
+        write_via: None,
         verified_on: LINK_2C_PRO_FIRMWARE_2_00,
     },
 ];

@@ -128,8 +128,14 @@ pub(crate) fn set(name: &str, settings: &[String], unverified: bool) -> Result<(
     // Some cameras ignore vendor settings unless they're streaming. The stream
     // stops when this is dropped, at the end of the function.
     let _stream = if backend.writes_need_stream {
-        let stream = Stream::start(&device, PixelFormat::MJPEG, 1280, 720)
+        let mut stream = Stream::start(&device, PixelFormat::MJPEG, 1280, 720)
             .with_context(|| format!("{} must stream while its settings change", camera.name()))?;
+        // The Link 2C Pro loses some writes sent before its first frame,
+        // such as a shutter speed written through manual exposure.
+        let timeout = std::time::Duration::from_secs(5);
+        if stream.next_frame(timeout)?.is_none() {
+            bail!("{} sent no frame within {timeout:?}", camera.name());
+        }
         Some(stream)
     } else {
         None
